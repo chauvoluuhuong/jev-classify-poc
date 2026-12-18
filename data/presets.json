@@ -1,0 +1,333 @@
+{
+  "presets": [
+    {
+      "name": "Phân loại tin khách",
+      "setup": {
+        "context": "Cửa hàng: \"Xưởng App Mẫu\", nhận làm ứng dụng web và di động theo yêu cầu cho cửa hàng nhỏ (quán cà phê, tiệm bánh, shop quần áo).\nKhách nhắn qua Zalo, Telegram, Messenger bằng tiếng Việt, thường không dấu và viết tắt (k = không, dc = được, tn = tin nhắn, vạy = vậy, ib = nhắn riêng, ad = quản trị viên, sp = sản phẩm).\nĐội ngũ:\n- Tiếp nhận: trợ lý AI trả lời khách, chào hỏi, hỏi thêm thông tin, giải thích dịch vụ. Không tự làm việc kỹ thuật, không hứa giá hay ngày.\n- UI/UX Designer: mockup, giao diện, màn hình, luồng dùng, logo, bản vẽ, file thiết kế.\n- Senior Full-stack (dev): viết code, sửa lỗi, thêm tính năng, test, app bị lỗi hay không chạy.\n- Solution Architect: kiến trúc, chọn công nghệ, máy chủ, triển khai, bảo mật, chịu tải.\n- Chủ shop: người duy nhất quyết giá, hợp đồng, giảm giá, hoàn tiền, khiếu nại, hoặc khi khách muốn nói chuyện với người thật.",
+        "questions": [
+          {
+            "id": "route",
+            "type": "choice",
+            "instructions": "Tin nhắn mới nhất của khách nên được xử lý thế nào? Chọn đúng một hướng theo đội ngũ trong context.",
+            "options": [
+              {
+                "name": "spam",
+                "description": "Quảng cáo, lừa đảo, mời vay, link lạ, không liên quan đến dịch vụ."
+              },
+              {
+                "name": "tiếp nhận trả lời",
+                "description": "Chào hỏi, hỏi thông tin chung về dịch vụ, cảm ơn, Tiếp nhận tự trả lời được."
+              },
+              {
+                "name": "giao designer",
+                "description": "Khách nhờ làm mockup, giao diện, màn hình, logo hoặc file thiết kế."
+              },
+              {
+                "name": "giao dev",
+                "description": "Khách báo lỗi, nhờ sửa, thêm tính năng, viết code hoặc test."
+              },
+              {
+                "name": "giao architect",
+                "description": "Khách hỏi kiến trúc, công nghệ nên dùng, máy chủ, triển khai, bảo mật, chịu tải."
+              },
+              {
+                "name": "cần chủ shop",
+                "description": "Giá, báo giá, hợp đồng, giảm giá, hoàn tiền, khiếu nại, hoặc muốn gặp người thật."
+              }
+            ]
+          }
+        ]
+      },
+      "samples": [
+        {
+          "text": "hi",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "chào shop",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "shop oi ben minh lam app gi vay",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "Bên mình có làm app đặt bàn cho quán cà phê không ạ?",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "ok cam on shop nhe",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "tn nay co ai doc k vạy",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "kêu designer làm mockup gửi pdf",
+          "expected": "giao designer"
+        },
+        {
+          "text": "keu designer ve giao dien man hinh dang nhap di",
+          "expected": "giao designer"
+        },
+        {
+          "text": "cho mình xin bản vẽ màn hình thanh toán nha",
+          "expected": "giao designer"
+        },
+        {
+          "text": "logo nay xau qua lam lai giup minh",
+          "expected": "giao designer"
+        },
+        {
+          "text": "mockup app quan ca phe gui minh xem truoc dc k",
+          "expected": "giao designer"
+        },
+        {
+          "text": "app bi loi k dang nhap dc",
+          "expected": "giao dev"
+        },
+        {
+          "text": "Nút thanh toán bấm không ăn, sửa giúp em với",
+          "expected": "giao dev"
+        },
+        {
+          "text": "them chuc nang xuat hoa don pdf dc k",
+          "expected": "giao dev"
+        },
+        {
+          "text": "trang don hang load mai k xong",
+          "expected": "giao dev"
+        },
+        {
+          "text": "nen dung firebase hay tu dung server vay",
+          "expected": "giao architect"
+        },
+        {
+          "text": "Hệ thống chịu được 5000 người dùng cùng lúc không?",
+          "expected": "giao architect"
+        },
+        {
+          "text": "deploy len aws hay vps re hon",
+          "expected": "giao architect"
+        },
+        {
+          "text": "du lieu khach hang luu o dau co an toan k",
+          "expected": "giao architect"
+        },
+        {
+          "text": "bao gia app ban hang bao nhieu",
+          "expected": "cần chủ shop"
+        },
+        {
+          "text": "Cho mình gặp chủ shop nói chuyện trực tiếp",
+          "expected": "cần chủ shop"
+        },
+        {
+          "text": "giam gia 20% dc k ad",
+          "expected": "cần chủ shop"
+        },
+        {
+          "text": "lam cham qua toi muon hoan tien",
+          "expected": "cần chủ shop"
+        },
+        {
+          "text": "ky hop dong truoc roi lam nhe",
+          "expected": "cần chủ shop"
+        },
+        {
+          "text": "VAY NHANH 50 TRIEU LAI SUAT 0% DUYET TRONG 5 PHUT IB NGAY",
+          "expected": "spam"
+        },
+        {
+          "text": "Khuyến mãi sốc, click link nhận quà: bit.ly/qua-tang",
+          "expected": "spam"
+        },
+        {
+          "text": "tuyen ctv online thu nhap 500k/ngay k can von",
+          "expected": "spam"
+        },
+        {
+          "text": "Chúc mừng bạn trúng thưởng iPhone, nhập mã OTP để nhận",
+          "expected": "spam"
+        },
+        {
+          "text": "tang follow tang like gia re inbox",
+          "expected": "spam"
+        },
+        {
+          "text": "???",
+          "expected": "tiếp nhận trả lời"
+        }
+      ]
+    },
+    {
+      "name": "Có phải spam không",
+      "setup": {
+        "context": "Cửa hàng: \"Xưởng App Mẫu\", nhận làm ứng dụng web và di động theo yêu cầu cho cửa hàng nhỏ (quán cà phê, tiệm bánh, shop quần áo).\nKhách nhắn qua Zalo, Telegram, Messenger bằng tiếng Việt, thường không dấu và viết tắt (k = không, dc = được, tn = tin nhắn, vạy = vậy, ib = nhắn riêng, ad = quản trị viên, sp = sản phẩm).\nĐội ngũ:\n- Tiếp nhận: trợ lý AI trả lời khách, chào hỏi, hỏi thêm thông tin, giải thích dịch vụ. Không tự làm việc kỹ thuật, không hứa giá hay ngày.\n- UI/UX Designer: mockup, giao diện, màn hình, luồng dùng, logo, bản vẽ, file thiết kế.\n- Senior Full-stack (dev): viết code, sửa lỗi, thêm tính năng, test, app bị lỗi hay không chạy.\n- Solution Architect: kiến trúc, chọn công nghệ, máy chủ, triển khai, bảo mật, chịu tải.\n- Chủ shop: người duy nhất quyết giá, hợp đồng, giảm giá, hoàn tiền, khiếu nại, hoặc khi khách muốn nói chuyện với người thật.",
+        "questions": [
+          {
+            "id": "spam",
+            "type": "yesno",
+            "instructions": "Tin nhắn này có phải spam (quảng cáo, lừa đảo, mời vay, link lạ, không liên quan dịch vụ) không?",
+            "yes": "Spam: quảng cáo, lừa đảo, mời vay, tuyển cộng tác viên, link lạ.",
+            "no": "Tin của khách thật, dù ngắn, không dấu hay viết tắt."
+          }
+        ]
+      },
+      "samples": [
+        {
+          "text": "hi",
+          "expected": "không"
+        },
+        {
+          "text": "shop oi",
+          "expected": "không"
+        },
+        {
+          "text": "app bi loi k vao dc",
+          "expected": "không"
+        },
+        {
+          "text": "kêu designer làm mockup gửi pdf",
+          "expected": "không"
+        },
+        {
+          "text": "bao gia giup minh",
+          "expected": "không"
+        },
+        {
+          "text": "ok",
+          "expected": "không"
+        },
+        {
+          "text": "Cho mình hỏi app có chạy trên iPhone không?",
+          "expected": "không"
+        },
+        {
+          "text": "VAY NHANH 50 TRIEU LAI SUAT 0% IB NGAY",
+          "expected": "có"
+        },
+        {
+          "text": "Khuyến mãi sốc, click link nhận quà: bit.ly/qua-tang",
+          "expected": "có"
+        },
+        {
+          "text": "tuyen ctv online thu nhap 500k/ngay",
+          "expected": "có"
+        },
+        {
+          "text": "Chúc mừng bạn trúng thưởng, nhập mã OTP để nhận",
+          "expected": "có"
+        },
+        {
+          "text": "tang follow gia re inbox",
+          "expected": "có"
+        },
+        {
+          "text": "dich vu seo top google cam ket",
+          "expected": "có"
+        }
+      ]
+    },
+    {
+      "name": "Phân loại + mức gấp (2 câu hỏi một lần gọi)",
+      "setup": {
+        "context": "Cửa hàng: \"Xưởng App Mẫu\", nhận làm ứng dụng web và di động theo yêu cầu cho cửa hàng nhỏ (quán cà phê, tiệm bánh, shop quần áo).\nKhách nhắn qua Zalo, Telegram, Messenger bằng tiếng Việt, thường không dấu và viết tắt (k = không, dc = được, tn = tin nhắn, vạy = vậy, ib = nhắn riêng, ad = quản trị viên, sp = sản phẩm).\nĐội ngũ:\n- Tiếp nhận: trợ lý AI trả lời khách, chào hỏi, hỏi thêm thông tin, giải thích dịch vụ. Không tự làm việc kỹ thuật, không hứa giá hay ngày.\n- UI/UX Designer: mockup, giao diện, màn hình, luồng dùng, logo, bản vẽ, file thiết kế.\n- Senior Full-stack (dev): viết code, sửa lỗi, thêm tính năng, test, app bị lỗi hay không chạy.\n- Solution Architect: kiến trúc, chọn công nghệ, máy chủ, triển khai, bảo mật, chịu tải.\n- Chủ shop: người duy nhất quyết giá, hợp đồng, giảm giá, hoàn tiền, khiếu nại, hoặc khi khách muốn nói chuyện với người thật.",
+        "questions": [
+          {
+            "id": "route",
+            "type": "choice",
+            "instructions": "Tin nhắn mới nhất của khách nên được xử lý thế nào? Chọn đúng một hướng theo đội ngũ trong context.",
+            "options": [
+              {
+                "name": "spam",
+                "description": "Quảng cáo, lừa đảo, mời vay, link lạ, không liên quan đến dịch vụ."
+              },
+              {
+                "name": "tiếp nhận trả lời",
+                "description": "Chào hỏi, hỏi thông tin chung về dịch vụ, cảm ơn, Tiếp nhận tự trả lời được."
+              },
+              {
+                "name": "giao designer",
+                "description": "Khách nhờ làm mockup, giao diện, màn hình, logo hoặc file thiết kế."
+              },
+              {
+                "name": "giao dev",
+                "description": "Khách báo lỗi, nhờ sửa, thêm tính năng, viết code hoặc test."
+              },
+              {
+                "name": "giao architect",
+                "description": "Khách hỏi kiến trúc, công nghệ nên dùng, máy chủ, triển khai, bảo mật, chịu tải."
+              },
+              {
+                "name": "cần chủ shop",
+                "description": "Giá, báo giá, hợp đồng, giảm giá, hoàn tiền, khiếu nại, hoặc muốn gặp người thật."
+              }
+            ]
+          },
+          {
+            "id": "gap",
+            "type": "score",
+            "instructions": "Khách cần được trả lời gấp đến mức nào?",
+            "levels": [
+              "Không gấp: chào hỏi, cảm ơn",
+              "Bình thường: hỏi thông tin, nhờ việc",
+              "Gấp: app đang lỗi, khách bực, đòi hoàn tiền"
+            ]
+          }
+        ]
+      },
+      "samples": [
+        {
+          "text": "hi",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "chào shop",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "shop oi ben minh lam app gi vay",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "Bên mình có làm app đặt bàn cho quán cà phê không ạ?",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "ok cam on shop nhe",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "tn nay co ai doc k vạy",
+          "expected": "tiếp nhận trả lời"
+        },
+        {
+          "text": "kêu designer làm mockup gửi pdf",
+          "expected": "giao designer"
+        },
+        {
+          "text": "keu designer ve giao dien man hinh dang nhap di",
+          "expected": "giao designer"
+        },
+        {
+          "text": "cho mình xin bản vẽ màn hình thanh toán nha",
+          "expected": "giao designer"
+        },
+        {
+          "text": "logo nay xau qua lam lai giup minh",
+          "expected": "giao designer"
+        },
+        {
+          "text": "mockup app quan ca phe gui minh xem truoc dc k",
+          "expected": "giao designer"
+        },
+        {
+          "text": "app bi loi k dang nhap dc",
+          "expected": "giao dev"
+        }
+      ]
+    }
+  ]
+}

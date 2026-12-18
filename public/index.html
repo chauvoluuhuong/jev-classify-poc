@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Jev · thử phân loại</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <strong>Jev · thử phân loại</strong>
+        <span class="muted">TypeSafe System One · POC</span>
+      </div>
+      <div class="conn">
+        <label>Nhà cung cấp <select id="provider"></select></label>
+        <label>Model <select id="model"></select></label>
+        <span id="keyState" class="pill"></span>
+      </div>
+    </header>
+    <div id="simBanner" class="sim-banner" hidden>
+      <strong>MÔ PHỎNG</strong> · Chưa có khoá API trong <code>.env</code>: không gọi TypeSafe. Câu trả lời, độ tin cậy, thời gian, token đều là số giả để thử giao diện.
+    </div>
+
+    <main class="grid">
+      <section class="panel setup" aria-labelledby="setupTitle">
+        <h2 id="setupTitle">Thiết lập</h2>
+        <div class="row">
+          <label class="grow">Preset <select id="preset"></select></label>
+          <button id="savePreset" class="ghost">Lưu thành preset…</button>
+          <button id="deletePreset" class="ghost danger" hidden>Xoá preset</button>
+        </div>
+
+        <label for="context" class="field-label">Context <span class="muted">(bối cảnh mô hình được đọc kèm mỗi tin: cửa hàng, dịch vụ, đội ngũ và vai trò)</span></label>
+        <textarea id="context" rows="9" spellcheck="false"></textarea>
+
+        <div class="row between">
+          <h3>Yêu cầu phân loại</h3>
+          <div class="row">
+            <button class="ghost" data-add="choice">+ Chọn một</button>
+            <button class="ghost" data-add="yesno">+ Có / không</button>
+            <button class="ghost" data-add="score">+ Thang điểm</button>
+          </div>
+        </div>
+        <p class="muted small">Mỗi yêu cầu là một câu hỏi trong cùng một lần gọi. Nhiều câu hỏi không tốn thêm lần gọi, chỉ thêm token.</p>
+        <div id="questions"></div>
+        <p id="setupErrors" class="error small" role="alert"></p>
+      </section>
+
+      <section class="panel run" aria-labelledby="runTitle">
+        <h2 id="runTitle" class="sr-only">Chạy thử</h2>
+        <div class="tabs" role="tablist">
+          <button role="tab" data-tab="one" aria-selected="true">Một tin</button>
+          <button role="tab" data-tab="batch" aria-selected="false">Nhiều tin</button>
+          <button role="tab" data-tab="repeat" aria-selected="false">Chạy lại N lần</button>
+        </div>
+
+        <div data-pane="one">
+          <label for="oneMsg" class="field-label">Tin nhắn của khách</label>
+          <textarea id="oneMsg" rows="3" placeholder="vd: keu designer lam mockup gui pdf"></textarea>
+          <div class="row"><button id="runOne" class="primary">Phân loại</button><span id="oneBusy" class="muted small"></span></div>
+          <div id="oneOut"></div>
+        </div>
+
+        <div data-pane="batch" hidden>
+          <label for="batchMsgs" class="field-label">Mỗi dòng một tin. Đáp án mong đợi (không bắt buộc) sau dấu tab hoặc <code> =&gt; </code></label>
+          <textarea id="batchMsgs" rows="8" spellcheck="false" placeholder="app bi loi k dang nhap dc => giao dev"></textarea>
+          <div class="row wrap">
+            <button id="loadSamples" class="ghost">Nạp mẫu của preset</button>
+            <label class="ghost file">Tải CSV… <input id="csv" type="file" accept=".csv,text/csv" hidden /></label>
+            <label>Chấm theo <select id="gradeBy"></select></label>
+            <label>Gọi song song <select id="parallel"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
+          </div>
+          <div class="row">
+            <button id="runBatch" class="primary">Chạy cả lô</button>
+            <button id="stopBatch" class="ghost" hidden>Dừng</button>
+            <span id="batchProgress" class="muted small"></span>
+          </div>
+          <div id="batchOut"></div>
+        </div>
+
+        <div data-pane="repeat" hidden>
+          <label for="repMsg" class="field-label">Một tin, gửi lại nhiều lần: xem thời gian dao động và câu trả lời có giữ nguyên không</label>
+          <textarea id="repMsg" rows="2" placeholder="vd: hi"></textarea>
+          <div class="row">
+            <label>Số lần <input id="repN" type="number" min="2" max="200" value="10" /></label>
+            <label>Gọi song song <select id="repParallel"><option>1</option><option>2</option><option>4</option></select></label>
+            <button id="runRepeat" class="primary">Chạy lại</button>
+            <button id="stopRepeat" class="ghost" hidden>Dừng</button>
+            <span id="repProgress" class="muted small"></span>
+          </div>
+          <div id="repOut"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="note muted small">
+      <p><strong>Đọc số thế nào:</strong> “Tổng” là thời gian trang này chờ (trình duyệt → máy chủ cục bộ → TypeSafe → về). “Gọi API” là phần máy chủ cục bộ chờ TypeSafe, gồm cả mạng từ laptop này. TypeSafe không trả thời gian xử lý phía máy chủ (tài liệu không có trường này), nên không tách được phần mạng. Chi phí tính từ số token đầu vào API báo × bảng giá (đầu ra miễn phí).</p>
+      <p>Tin nhắn bạn gõ ở đây được gửi tới TypeSafe (hoặc OpenRouter nếu chọn). Đừng dán dữ liệu khách thật nếu chưa được phép.</p>
+    </footer>
+
+    <dialog id="nameDlg">
+      <form method="dialog">
+        <label>Tên preset <input id="presetName" maxlength="80" required /></label>
+        <p class="muted small">Lưu vào <code>data/my-presets.json</code> trên máy này. Trùng tên thì thay bản cũ.</p>
+        <div class="row end"><button value="cancel" class="ghost">Huỷ</button><button value="ok" class="primary">Lưu</button></div>
+      </form>
+    </dialog>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

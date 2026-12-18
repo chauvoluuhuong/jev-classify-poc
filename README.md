@@ -1,0 +1,93 @@
+# jev-classify-poc
+
+A small local tool to try **TypeSafe's Jev** classification model ("System One") on your own context, requirements and messages, and to see the numbers that matter: the decision, its confidence, the probability of every option, latency, tokens and cost.
+
+Built to judge one question: can Jev be a light classification layer in front of a chat assistant for a small shop whose customers write Vietnamese, often without diacritics and with abbreviations ("k", "tn", "vạy")? The page is in Vietnamese; the code and this README are in English.
+
+> Not affiliated with TypeSafe. Messages you type are sent to TypeSafe (or OpenRouter if you pick it). Do not paste real customer data you are not allowed to share.
+
+## Run it
+
+Needs Node.js 20 or later. No dependencies to install.
+
+```bash
+git clone https://github.com/chauvoluuhuong/jev-classify-poc.git
+cd jev-classify-poc
+cp .env.example .env      # then put your key in .env (see below)
+npm start                 # opens http://127.0.0.1:4870
+```
+
+`npm start -- --port 4871` picks another port; `--no-open` skips opening the browser.
+
+### The API key
+
+1. Get a key at <https://console.typesafe.ai/keys> (you need a TypeSafe account).
+2. Put it in the file `.env` in this folder, on the line `TYPESAFE_API_KEY=` (after the `=`, no quotes needed).
+3. Reload the page. The badge at the top turns from **MÔ PHỎNG** to **gọi thật**; no restart needed.
+
+The key stays on your machine: the local server reads it from `.env` and sends it only in the `Authorization` header of requests to `api.typesafe.ai` (or `openrouter.ai` with `OPENROUTER_API_KEY`). It never reaches the page, the console log, exported files or any other host, and it is scrubbed from error messages. `.env` is gitignored.
+
+**Without a key** the page runs in **mô phỏng** (simulated) mode: no call is made; answers, confidences, timings and tokens are made up so you can try the interface. Simulated results have a dashed orange frame, a "MÔ PHỎNG · số giả" badge, "(giả)" after every number, `simulated: yes` in exports and `mo-phong` in exported file names.
+
+## What you set
+
+- **Context**: free text the model reads with every message: the shop, its services, the team and what each role does.
+- **Requirements**: one or more questions, all answered in one call:
+  - **Chọn một** (choice): an editable list of options, each with an optional description.
+  - **Có / không** (yes/no; the API calls it `noul`): optionally what "yes" and "no" mean.
+  - **Thang điểm** (score): 1 to 10 ordered levels; the answer is the expected level, counted from 0.
+- **Messages**: one message, a batch (one per line; an expected answer after a tab or ` => `), or a CSV file (first column the message, optional second column the expected answer; a header row such as `tin nhắn,kỳ vọng` is recognised).
+- **Presets**: save the whole setup by name. Shipped presets live in `data/presets.json`; yours go to `data/my-presets.json` (gitignored).
+
+Shipped presets: **Phân loại tin khách** (spam / tiếp nhận trả lời / giao designer / giao dev / giao architect / cần chủ shop), **Có phải spam không**, and one that asks two questions in one call. All sample messages are made up for this POC.
+
+## Reading the numbers
+
+Per call:
+
+| Number | Meaning |
+|---|---|
+| Decision | The option with the highest probability (choice), yes if p ≥ 0.5 (yes/no), the expected level rounded (score). |
+| Độ tin cậy (confidence) | As returned by the API. For yes/no the API returns no confidence; the page shows the probability of the decision and marks it with `*`. |
+| Probability bars | The API's probability for every option (or level). |
+| Tổng (total) | Measured in the browser: page → local server → API → back. |
+| Gọi API | Measured in the local server: the time waiting for the API, **including the network from this laptop**. |
+| Thời gian phía API | Shown only if the API sends a `Server-Timing` header. TypeSafe documents no server-side timing, so network and model time cannot be separated here. |
+| Token đầu vào | `usage.input_tokens` from the API. |
+| Chi phí (cost) | Input tokens × the price table in `lib/cost.mjs` (output tokens are free). OpenRouter's own `usage.cost` is used when it sends one. For the `jev-latest` alias the price follows the model id the API says answered. |
+
+Per batch: count, errors, accuracy against the expected answers (graded on the question you choose in "Chấm theo"), a confusion table (rows: expected, columns: model), latency min / median / p95 / max for both "Tổng" and "Gọi API", a histogram, messages per second (successful calls ÷ wall time; raise "Gọi song song" to test throughput), total input tokens and cost. Labels are compared without case or Vietnamese marks.
+
+**Chạy lại N lần** sends one message N times: how often the most common answer came back, how many different answers appeared, and the latency spread.
+
+Every run can be exported as JSON (setup, settings, every result) or CSV.
+
+## API facts used (checked against TypeSafe's docs on 18 Dec 2026)
+
+- `POST https://api.typesafe.ai/v1/systemone`, `Authorization: Bearer <key>` — <https://docs.typesafe.ai/api/system-one>
+- Body: `model`, `state` (here `{context, message}`), `questions` keyed by your ids; types `choice` (criteria: option → description), `noul`, `score` (criteria: 1–10 levels). Response: `model`, `answers`, `usage.input_tokens` / `output_tokens`.
+- Models: `jev-latest` (= `jev-1.14.0` at the time of writing), `jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0` — <https://docs.typesafe.ai/models>
+- Price: $0.042 per million input tokens; output free. `jev-1.16.0` has an introductory $0.021 until 31 Dec 2026 (UTC). The US-only endpoint `api.us.typesafe.ai` costs 1.1×.
+- Context: 64k tokens per request, 32k per question.
+- OpenRouter: `POST https://openrouter.ai/api/v1/decisions`, models `typesafe/jev-1.13`, `typesafe/jev-1.14` — <https://openrouter.ai/docs/guides/features/decisions>
+
+Not found in the docs: any statement about Vietnamese (or a language list), numeric rate limits (shown only in the console), a server-side timing field, a request id in TypeSafe's response.
+
+## Limits
+
+- Latency depends on your network and where you are; it includes the trip from this laptop to the API. Compare runs made from the same place.
+- Accuracy is only as good as your samples: the shipped ones are a few dozen made-up messages, not a benchmark.
+- Prices are a table in the code; check <https://docs.typesafe.ai/models> if they change.
+- The local server listens on 127.0.0.1 only and refuses requests from other sites (Host and Origin checks).
+
+## Tests
+
+```bash
+npm test
+```
+
+Covers the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing, and the proxy (the key goes only to the provider and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
+
+## License
+
+MIT

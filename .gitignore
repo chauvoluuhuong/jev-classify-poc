@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+node_modules/
+data/my-presets.json
+data/*.tmp
+*.log
+.DS_Store
+jev-run-*.json
+jev-run-*.csv

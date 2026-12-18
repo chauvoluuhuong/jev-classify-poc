@@ -1,0 +1,13 @@
+{
+  "name": "jev-classify-poc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Try TypeSafe's Jev classification model on your own context, requirements and messages, and see the numbers: decision, confidence, probabilities, latency, tokens, cost.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/"
+  }
+}
