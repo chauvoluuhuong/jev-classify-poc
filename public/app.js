@@ -63,11 +63,93 @@ async function loadStatus() {
   const sel = $("#provider");
   const prev = sel.value;
   sel.innerHTML = Object.entries(state.status.providers)
-    .map(([id, p]) => `<option value="${id}">${esc(p.label)}${p.hasKey ? "" : " · mô phỏng"}</option>`)
+    .map(([id, p]) => `<option value="${id}">${esc(p.label)} · ${p.hasKey ? "có khoá" : "chưa có khoá (mô phỏng)"}</option>`)
     .join("");
   if (prev) sel.value = prev;
   fillModels();
   showKey();
+  renderKeys();
+}
+
+// ---- API keys, one per provider ------------------------------------------------------------
+// Providers that share a key (TypeSafe and its US endpoint) get one row.
+const KEY_LINKS = {
+  TYPESAFE_API_KEY: "https://console.typesafe.ai/keys",
+  OPENROUTER_API_KEY: "https://openrouter.ai/settings/keys",
+  AI_GATEWAY_API_KEY: "https://vercel.com/docs/ai-gateway/authentication-and-byok",
+};
+function keyRows() {
+  const rows = new Map();
+  for (const [id, p] of Object.entries(state.status.providers)) {
+    const r = rows.get(p.env);
+    if (r) r.labels.push(p.label);
+    else rows.set(p.env, { id, env: p.env, labels: [p.label], p });
+  }
+  return [...rows.values()];
+}
+function keyLine(p) {
+  if (!p.hasKey) return `<span class="key-state none">Chưa có khoá</span>`;
+  const tail = p.last4 ? ` ••••${esc(p.last4)}` : "";
+  const from = p.keySource === "env" ? ` <span class="muted">(từ biến môi trường của terminal; Xoá ở đây không gỡ được)</span>` : "";
+  return `<span class="key-state ok">Đã có khoá${tail}</span>${from}`;
+}
+function renderKeys() {
+  // The status refreshes every 15 s: redraw only when a key changed, and never under someone typing.
+  const sig = JSON.stringify(keyRows().map((r) => [r.env, r.p.hasKey, r.p.last4, r.p.keySource]));
+  const busy = [...document.querySelectorAll(".key-row input")].some((i) => i.value || i === document.activeElement);
+  if (sig === state.keySig || busy) return;
+  state.keySig = sig;
+  $("#keyRows").innerHTML = keyRows()
+    .map(
+      (r) => `<form class="key-row" data-provider="${r.id}" autocomplete="off">
+        <div class="key-head"><strong>${esc(r.labels[0].replace(/ \(.*\)$/, ""))}</strong>
+          <code class="small">${esc(r.env)}</code>${r.labels.length > 1 ? `<span class="muted small">dùng cho ${r.labels.length} lựa chọn TypeSafe</span>` : ""}
+          <a class="small" href="${KEY_LINKS[r.env]}" target="_blank" rel="noopener noreferrer">lấy khoá ↗</a></div>
+        <div class="key-line">${keyLine(r.p)}</div>
+        <div class="row wrap">
+          <label class="grow"><span class="sr-only">Khoá ${esc(r.env)}</span>
+            <input type="password" name="key" class="grow" placeholder="${r.p.hasKey ? "Dán khoá mới để thay" : "Dán khoá vào đây"}" autocomplete="new-password" spellcheck="false" /></label>
+          <button type="submit" class="primary small">Lưu</button>
+          <button type="button" class="ghost small danger" data-del ${r.p.hasKey && r.p.keySource === "file" ? "" : "hidden"}>Xoá</button>
+        </div>
+        <p class="small error" data-err hidden></p>
+      </form>`,
+    )
+    .join("");
+}
+async function changeKey(form, del) {
+  const id = form.dataset.provider;
+  const input = form.elements.key;
+  const err = form.querySelector("[data-err]");
+  err.hidden = true;
+  try {
+    if (del) {
+      const label = state.status.providers[id].label;
+      if (!confirm(`Xoá khoá của ${label} khỏi .env?`)) return;
+      const r = await api(`/api/keys?provider=${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!r.ok) throw new Error(r.error || "Không xoá được.");
+    } else {
+      if (!input.value.trim()) throw new Error("Dán khoá vào ô trước đã.");
+      const r = await api("/api/keys", { method: "POST", body: JSON.stringify({ provider: id, key: input.value }) });
+      if (!r.ok) throw new Error(r.error || "Không lưu được.");
+    }
+    input.value = ""; // never kept in the page after saving
+    input.blur();
+    await loadStatus();
+    $("#keysPanel").open = true;
+  } catch (e) {
+    input.value = "";
+    err.textContent = e.message;
+    err.hidden = false;
+  }
+}
+function openKeys() {
+  const panel = $("#keysPanel");
+  panel.open = true;
+  const env = state.status.providers[provider()].env;
+  const form = [...document.querySelectorAll(".key-row")].find((f) => state.status.providers[f.dataset.provider].env === env);
+  form?.elements.key.focus();
+  panel.scrollIntoView({ block: "nearest" });
 }
 function fillModels() {
   const p = state.status.providers[provider()];
@@ -83,6 +165,7 @@ function showKey() {
   k.className = p.hasKey ? "pill ok" : "pill sim";
   $("#gatewayNote").hidden = !p.gateway;
   $("#simBanner").hidden = p.hasKey;
+  $("#simWhy").textContent = `${p.label} chưa có khoá`;
   document.body.classList.toggle("is-sim", !p.hasKey);
 }
 
@@ -487,6 +570,10 @@ $("#deletePreset").addEventListener("click", async () => {
   await loadPresets();
 });
 $("#provider").addEventListener("change", () => (fillModels(), showKey()));
+$("#openKeys").addEventListener("click", openKeys);
+$("#simEnterKey").addEventListener("click", openKeys);
+$("#keyRows").addEventListener("submit", (e) => (e.preventDefault(), changeKey(e.target, false)));
+$("#keyRows").addEventListener("click", (e) => e.target.closest("[data-del]") && changeKey(e.target.closest("form"), true));
 
 await loadStatus();
 await loadPresets("Phân loại tin khách");

@@ -15,8 +15,7 @@ Needs Node.js 20 or later. No dependencies to install.
 ```bash
 git clone https://github.com/chauvoluuhuong/jev-classify-poc.git
 cd jev-classify-poc
-cp .env.example .env      # then put your key in .env (see below)
-npm start                 # opens http://127.0.0.1:4870
+npm start                 # opens http://127.0.0.1:4870, then add a key in "Khoá API"
 ```
 
 `npm start -- --port 4871` picks another port; `--no-open` skips opening the browser.
@@ -24,15 +23,17 @@ npm start                 # opens http://127.0.0.1:4870
 ### The API key
 
 1. Get a key at <https://console.typesafe.ai/keys> (you need a TypeSafe account).
-2. Put it in the file `.env` in this folder, on the line `TYPESAFE_API_KEY=` (after the `=`, no quotes needed).
-3. Reload the page. The badge at the top turns from **MÔ PHỎNG** to **gọi thật**; no restart needed.
+2. On the page, open **Khoá API theo nhà cung cấp** (or click **Khoá API** at the top), paste the key in the TypeSafe field and click **Lưu**. It works at once; no restart.
+3. The provider list then says "có khoá" and the badge turns from **MÔ PHỎNG** to **gọi thật**. **Xoá** removes it.
+
+The page writes the key to `.env` in this folder (created if missing, file mode 0600, other lines kept). You can also edit `.env` yourself: copy `.env.example` and fill in `TYPESAFE_API_KEY=`, `OPENROUTER_API_KEY=` or `AI_GATEWAY_API_KEY=`. After saving, the page only learns that a key is set and its last 4 characters; the field is cleared. Only this page can change a key: requests from any other site or origin are refused. A key set in your shell's environment also works, but **Xoá** cannot remove it.
 
 The key stays on your machine: the local server reads it from `.env` and sends it only in the `Authorization` header of requests to `api.typesafe.ai` (or `openrouter.ai` with `OPENROUTER_API_KEY`, or `ai-gateway.vercel.sh` with `AI_GATEWAY_API_KEY`). It never reaches the page, the console log, exported files or any other host, and it is scrubbed from error messages. `.env` is gitignored.
 
 ### Through Vercel AI Gateway
 
 1. In the Vercel dashboard open **AI Gateway → API Keys** and click **Create key** (or `vercel ai-gateway api-keys create --name jev-poc`). Docs: <https://vercel.com/docs/ai-gateway/authentication-and-byok>.
-2. Put it in `.env` on the line `AI_GATEWAY_API_KEY=`, reload the page and pick **Vercel AI Gateway**.
+2. Paste it in the Vercel AI Gateway field under **Khoá API** and click **Lưu** (or put it in `.env` as `AI_GATEWAY_API_KEY=`), then pick **Vercel AI Gateway**.
 
 Caveats, from Vercel's own pages (18 Dec 2026):
 
@@ -104,7 +105,7 @@ Not found in the docs: a $5-a-month figure for Vercel's free credit (and Jev is 
 npm test
 ```
 
-Covers the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing, and the proxy for all three providers (the key goes only to that provider's host and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
+Covers the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing and writing, the key endpoints (saved with mode 0600, never sent back, refused from other origins), and the proxy for all three providers (the key goes only to that provider's host and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
 
 ## License
 

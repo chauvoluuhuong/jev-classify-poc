@@ -16,10 +16,21 @@
         <label>Nhà cung cấp <select id="provider"></select></label>
         <label>Model <select id="model"></select></label>
         <span id="keyState" class="pill"></span>
+        <button id="openKeys" class="ghost small" type="button" aria-controls="keysPanel">Khoá API</button>
       </div>
     </header>
+    <details id="keysPanel" class="keys">
+      <summary>Khoá API theo nhà cung cấp</summary>
+      <p class="muted small">
+        Khoá được lưu vào tệp <code>.env</code> trong thư mục POC trên máy này (chỉ bạn đọc được) và dùng ngay, không cần khởi động lại.
+        Sau khi lưu, trang chỉ biết khoá đã có và 4 ký tự cuối; khoá không vào log, tệp xuất hay preset.
+      </p>
+      <div id="keyRows"></div>
+    </details>
     <div id="simBanner" class="sim-banner" hidden>
-      <strong>MÔ PHỎNG</strong> · Chưa có khoá của nhà cung cấp đang chọn trong <code>.env</code>: không gọi ra ngoài. Câu trả lời, độ tin cậy, thời gian, token đều là số giả để thử giao diện.
+      <strong>MÔ PHỎNG</strong> · <span id="simWhy">Chưa có khoá của nhà cung cấp đang chọn</span>: không gọi ra ngoài. Câu trả lời, độ tin cậy, thời gian, token đều là số giả để thử giao diện.
+      <button id="simEnterKey" class="ghost small" type="button">Nhập khoá</button>
+      <span class="small">hoặc cứ dùng mô phỏng.</span>
     </div>
 
     <div id="gatewayNote" class="gw-banner" hidden>
@@ -28,7 +39,7 @@
     <main class="grid">
       <section class="panel setup" aria-labelledby="setupTitle">
         <h2 id="setupTitle">Thiết lập</h2>
-        <div class="row">
+        <div class="row wrap">
           <label class="grow">Preset <select id="preset"></select></label>
           <button id="savePreset" class="ghost">Lưu thành preset…</button>
           <button id="deletePreset" class="ghost danger" hidden>Xoá preset</button>
@@ -37,9 +48,9 @@
         <label for="context" class="field-label">Context <span class="muted">(bối cảnh mô hình được đọc kèm mỗi tin: cửa hàng, dịch vụ, đội ngũ và vai trò)</span></label>
         <textarea id="context" rows="9" spellcheck="false"></textarea>
 
-        <div class="row between">
+        <div class="row between wrap">
           <h3>Yêu cầu phân loại</h3>
-          <div class="row">
+          <div class="row wrap">
             <button class="ghost" data-add="choice">+ Chọn một</button>
             <button class="ghost" data-add="yesno">+ Có / không</button>
             <button class="ghost" data-add="score">+ Thang điểm</button>

@@ -27,9 +27,9 @@ server.listen(port, "127.0.0.1", () => {
   const k = keys();
   console.log(`Jev classify POC: ${url}`);
   console.log(
-    k.TYPESAFE_API_KEY || k.OPENROUTER_API_KEY
-      ? "Đã thấy khoá API trong .env (không in ra). Kết quả là thật."
-      : "Chưa có khoá trong .env: trang chạy ở chế độ MÔ PHỎNG, mọi con số là giả.",
+    Object.values(k).some(Boolean)
+      ? "Đã thấy khoá API (không in ra). Nhà cung cấp có khoá cho kết quả thật."
+      : "Chưa có khoá nào: trang chạy ở chế độ MÔ PHỎNG. Nhập khoá ngay trên trang, mục Khoá API.",
   );
   if (!process.argv.includes("--no-open")) {
     const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
