@@ -20,6 +20,8 @@ npm start                 # opens http://127.0.0.1:4870, then add a key in "Kho�
 
 `npm start -- --port 4871` picks another port; `--no-open` skips opening the browser.
 
+The server serves the page it was started with. After `git pull` (or editing any file), stop it with Ctrl+C and run `npm start` again. If the page and the server are from different versions, the page says so in a red bar ("Máy chủ đang chạy bản cũ" or "Máy chủ đã chạy bản mới hơn trang này") and locks what would not work; the footer shows both version ids.
+
 ### The API key
 
 1. Get a key at <https://console.typesafe.ai/keys> (you need a TypeSafe account).
@@ -99,13 +101,17 @@ Not found in the docs: a $5-a-month figure for Vercel's free credit (and Jev is 
 - Prices are a table in the code; check <https://docs.typesafe.ai/models> if they change.
 - The local server listens on 127.0.0.1 only and refuses requests from other sites (Host and Origin checks).
 
+## Controls
+
+`/controls.html` shows every control the page uses (buttons, text, password and number fields, selects, checkboxes, radios, text areas), each also disabled, with the page's own stylesheet. The page draws all of them itself, in light and dark (it follows the system setting). Look at that page in both modes after changing the styles.
+
 ## Tests
 
 ```bash
 npm test
 ```
 
-Covers the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing and writing, the key endpoints (saved with mode 0600, never sent back, refused from other origins), and the proxy for all three providers (the key goes only to that provider's host and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
+Covers the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing and writing, the version check between page and server (including a page served by an older server), that a key or preset save reports success only when the server confirms it, the key endpoints (saved with mode 0600, never sent back, refused from other origins), and the proxy for all three providers (the key goes only to that provider's host and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
 
 ## License
 

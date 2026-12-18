@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Jev · thử phân loại</title>
+    <meta name="jev-build" content="%%BUILD%%" />
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -19,6 +20,27 @@
         <button id="openKeys" class="ghost small" type="button" aria-controls="keysPanel">Khoá API</button>
       </div>
     </header>
+    <div id="staleBanner" class="stale-banner" role="alert" hidden></div>
+    <script id="serverGuard">
+      // Runs on its own, before the app and without any other file, so it still works when this page
+      // is served by an older server that lacks the app's newer files or routes.
+      (async () => {
+        const NEEDS_API = 3;
+        const page = document.querySelector('meta[name="jev-build"]').content;
+        let st = null;
+        try {
+          st = await (await fetch("/api/status", { cache: "no-store" })).json();
+        } catch {}
+        if (st && st.api >= NEEDS_API && !page.startsWith("%%")) return;
+        const b = document.getElementById("staleBanner");
+        b.innerHTML = st
+          ? "Máy chủ đang chạy bản cũ — tắt nó (Ctrl+C trong terminal) và chạy lại <code>npm start</code>. Cho tới lúc đó trang này không lưu được khoá và không chạy đúng."
+          : "Không kết nối được máy chủ cục bộ — chạy <code>npm start</code> trong thư mục POC.";
+        b.hidden = false;
+        b.dataset.guard = st ? "old-server" : "no-server";
+        for (const el of document.querySelectorAll("main, #keysPanel")) el.inert = true;
+      })();
+    </script>
     <details id="keysPanel" class="keys">
       <summary>Khoá API theo nhà cung cấp</summary>
       <p class="muted small">
@@ -110,7 +132,8 @@
 
     <footer class="note muted small">
       <p><strong>Đọc số thế nào:</strong> “Tổng” là thời gian trang này chờ (trình duyệt → máy chủ cục bộ → TypeSafe → về). “Gọi API” là phần máy chủ cục bộ chờ TypeSafe, gồm cả mạng từ laptop này. TypeSafe không trả thời gian xử lý phía máy chủ (tài liệu không có trường này), nên không tách được phần mạng. Chi phí tính từ số token đầu vào API báo × bảng giá (đầu ra miễn phí).</p>
-      <p>Tin nhắn bạn gõ ở đây được gửi tới TypeSafe (hoặc OpenRouter nếu chọn). Đừng dán dữ liệu khách thật nếu chưa được phép.</p>
+      <p>Tin nhắn bạn gõ ở đây được gửi tới nhà cung cấp đang chọn (TypeSafe, OpenRouter, hoặc Vercel AI Gateway rồi tới TypeSafe). Đừng dán dữ liệu khách thật nếu chưa được phép.</p>
+      <p>Bản trang <code id="pageBuild"></code> · máy chủ <code id="serverBuild">?</code> · <a href="/controls.html">mẫu điều khiển</a></p>
     </footer>
 
     <dialog id="nameDlg">

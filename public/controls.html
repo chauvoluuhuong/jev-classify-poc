@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Jev · mẫu điều khiển</title>
+    <link rel="stylesheet" href="/app.css" />
+    <style>
+      .sample { display: grid; grid-template-columns: 150px 1fr; gap: 10px 16px; align-items: center; }
+      .sample > span { color: var(--muted); font-size: 12.5px; }
+      .sample .row { margin: 0; }
+    </style>
+  </head>
+  <body>
+    <main style="padding: 16px 20px; max-width: 980px">
+      <section class="panel">
+        <h2>Mẫu điều khiển</h2>
+        <p class="muted small">Mỗi loại điều khiển trang dùng, ở mọi trạng thái, với đúng stylesheet của trang. Xem ở chế độ sáng và tối của máy trước khi giao một thay đổi giao diện.</p>
+        <div class="sample">
+          <span>Nút</span>
+          <div class="row wrap">
+            <button>Thường</button><button class="primary">Chính</button><button class="ghost">Viền</button>
+            <button class="ghost danger">Xoá</button><button class="small">Nhỏ</button><button class="primary small">Lưu</button>
+          </div>
+          <span>Nút · bị khoá</span>
+          <div class="row wrap"><button disabled>Thường</button><button class="primary" disabled>Chính</button><button class="small" disabled>Nhỏ</button></div>
+          <span>Ô chữ</span>
+          <div class="row wrap"><input value="Giá trị" /><input placeholder="Gợi ý" /><input disabled value="Bị khoá" /></div>
+          <span>Ô mật khẩu</span>
+          <div class="row wrap"><input type="password" value="khoa-gia-1234" autocomplete="off" /><input type="password" placeholder="Dán khoá vào đây" autocomplete="off" /><input type="password" disabled value="xxxxxxxx" /></div>
+          <span>Ô số</span>
+          <div class="row wrap"><input type="number" value="10" /><input type="number" value="4" disabled /></div>
+          <span>Ô chọn</span>
+          <div class="row wrap">
+            <select><option>Phân loại tin khách</option><option>Có phải spam không</option></select>
+            <select style="width: 220px"><option>Một lựa chọn rất dài để xem dấu ba chấm ở cuối hoạt động thế nào</option></select>
+            <select disabled><option>Bị khoá</option></select>
+          </div>
+          <span>Hộp chọn</span>
+          <div class="row wrap">
+            <label><input type="checkbox" /> Chưa chọn</label><label><input type="checkbox" checked /> Đã chọn</label>
+            <label><input type="checkbox" disabled /> Khoá</label><label><input type="checkbox" checked disabled /> Khoá, đã chọn</label>
+          </div>
+          <span>Nút tròn</span>
+          <div class="row wrap">
+            <label><input type="radio" name="r" /> Một</label><label><input type="radio" name="r" checked /> Hai</label>
+            <label><input type="radio" name="r2" disabled /> Khoá</label><label><input type="radio" name="r2" checked disabled /> Khoá, đã chọn</label>
+          </div>
+          <span>Vùng chữ</span>
+          <div><textarea rows="2">Nhiều dòng</textarea></div>
+          <span>Vùng chữ · khoá</span>
+          <div><textarea rows="2" disabled>Bị khoá</textarea></div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

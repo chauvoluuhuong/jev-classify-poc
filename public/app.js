@@ -3,6 +3,7 @@
 import { batchSummary, latencyStats, histogram, stability, sameLabel } from "/lib/stats.mjs";
 import { formatUsd } from "/lib/cost.mjs";
 import { checkSetup, messagesFromCsv, messagesFromLines } from "/lib/parse.mjs";
+import { makeWrite, serverState } from "/lib/client.mjs";
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -24,6 +25,26 @@ async function api(path, opts = {}) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok && !("ok" in d)) throw new Error(d.error || `HTTP ${r.status}`);
   return d;
+}
+const write = makeWrite();
+
+// Which page this is, and whether the server running is the same version.
+const PAGE_BUILD = document.querySelector('meta[name="jev-build"]')?.content || "";
+const PAGE_API = 3;
+function showServerState() {
+  const st = state.status;
+  const s = serverState(st, PAGE_BUILD, PAGE_API);
+  state.serverOld = s === "old-server";
+  $("#pageBuild").textContent = PAGE_BUILD.startsWith("%%") ? "chưa rõ" : PAGE_BUILD;
+  $("#serverBuild").textContent = st.build || "bản cũ, không báo";
+  const b = $("#staleBanner");
+  if (b.dataset.guard) return; // the page's own guard already said the server is old or gone
+  b.hidden = s === "ok";
+  if (s === "old-server")
+    b.innerHTML = `Máy chủ đang chạy bản cũ — tắt và chạy lại <code>npm start</code>. Cho tới lúc đó không lưu được khoá ở đây.`;
+  else if (s === "old-page")
+    b.innerHTML = `Máy chủ đã chạy bản mới hơn trang này (${esc(st.build)}). <button type="button" class="small" id="reloadPage">Tải lại trang</button>`;
+  $("#reloadPage")?.addEventListener("click", () => location.reload());
 }
 const provider = () => $("#provider").value;
 const model = () => $("#model").value;
@@ -60,6 +81,7 @@ function pool(items, n, work, onDone) {
 // ---- connection: provider, model, key ------------------------------------------------------
 async function loadStatus() {
   state.status = await api("/api/status");
+  showServerState();
   const sel = $("#provider");
   const prev = sel.value;
   sel.innerHTML = Object.entries(state.status.providers)
@@ -95,13 +117,13 @@ function keyLine(p) {
 }
 function renderKeys() {
   // The status refreshes every 15 s: redraw only when a key changed, and never under someone typing.
-  const sig = JSON.stringify(keyRows().map((r) => [r.env, r.p.hasKey, r.p.last4, r.p.keySource]));
+  const sig = JSON.stringify([state.serverOld, keyRows().map((r) => [r.env, r.p.hasKey, r.p.last4, r.p.keySource])]);
   const busy = [...document.querySelectorAll(".key-row input")].some((i) => i.value || i === document.activeElement);
   if (sig === state.keySig || busy) return;
   state.keySig = sig;
   $("#keyRows").innerHTML = keyRows()
     .map(
-      (r) => `<form class="key-row" data-provider="${r.id}" autocomplete="off">
+      (r) => `<form class="key-row" data-provider="${r.id}" autocomplete="off"><fieldset class="bare" ${state.serverOld ? "disabled" : ""}>
         <div class="key-head"><strong>${esc(r.labels[0].replace(/ \(.*\)$/, ""))}</strong>
           <code class="small">${esc(r.env)}</code>${r.labels.length > 1 ? `<span class="muted small">dùng cho ${r.labels.length} lựa chọn TypeSafe</span>` : ""}
           <a class="small" href="${KEY_LINKS[r.env]}" target="_blank" rel="noopener noreferrer">lấy khoá ↗</a></div>
@@ -112,35 +134,50 @@ function renderKeys() {
           <button type="submit" class="primary small">Lưu</button>
           <button type="button" class="ghost small danger" data-del ${r.p.hasKey && r.p.keySource === "file" ? "" : "hidden"}>Xoá</button>
         </div>
-        <p class="small error" data-err hidden></p>
-      </form>`,
+        <p class="small error" data-err role="alert" hidden></p>
+        <p class="small ok-msg" data-msg role="status" hidden></p>
+      </fieldset></form>`,
     )
     .join("");
 }
 async function changeKey(form, del) {
   const id = form.dataset.provider;
   const input = form.elements.key;
-  const err = form.querySelector("[data-err]");
-  err.hidden = true;
+  const show = (f, sel, text) => {
+    const el = f.querySelector(sel);
+    el.textContent = text;
+    el.hidden = !text;
+  };
+  show(form, "[data-err]", "");
+  show(form, "[data-msg]", "");
+  const label = state.status.providers[id].label;
+  const what = del ? "xoá được khoá" : "lưu được khoá";
+  const buttons = [...form.querySelectorAll("button")];
   try {
     if (del) {
-      const label = state.status.providers[id].label;
       if (!confirm(`Xoá khoá của ${label} khỏi .env?`)) return;
-      const r = await api(`/api/keys?provider=${encodeURIComponent(id)}`, { method: "DELETE" });
-      if (!r.ok) throw new Error(r.error || "Không xoá được.");
-    } else {
-      if (!input.value.trim()) throw new Error("Dán khoá vào ô trước đã.");
-      const r = await api("/api/keys", { method: "POST", body: JSON.stringify({ provider: id, key: input.value }) });
-      if (!r.ok) throw new Error(r.error || "Không lưu được.");
-    }
-    input.value = ""; // never kept in the page after saving
-    input.blur();
+    } else if (!input.value.trim()) throw new Error("Dán khoá vào ô trước đã.");
+    buttons.forEach((b) => (b.disabled = true));
+    const r = del
+      ? await write(`/api/keys?provider=${encodeURIComponent(id)}`, { method: "DELETE" }, what)
+      : await write("/api/keys", { method: "POST", body: JSON.stringify({ provider: id, key: input.value }) }, what);
+    // Believe it only when the status says so too.
     await loadStatus();
+    const now = state.status.providers[id];
+    if (!del && !now.hasKey) throw new Error(`Không ${what}: máy chủ báo đã lưu nhưng trạng thái vẫn "chưa có khoá". Tắt và chạy lại npm start rồi thử lại.`);
+    if (del && now.hasKey && now.keySource === "file") throw new Error(`Không ${what}: khoá vẫn còn trong .env.`);
+    input.value = ""; // cleared only once the save is confirmed
+    input.blur();
+    state.keySig = null;
+    renderKeys();
+    const fresh = document.querySelector(`.key-row[data-provider="${id}"]`);
+    show(fresh, "[data-msg]", del ? `Đã xoá khoá của ${label}.` : `Đã lưu khoá ••••${r.last4 || "?"} — ${label} giờ gọi thật.`);
     $("#keysPanel").open = true;
   } catch (e) {
-    input.value = "";
-    err.textContent = e.message;
-    err.hidden = false;
+    // The field keeps what was typed, so nothing is lost.
+    show(form.isConnected ? form : document.querySelector(`.key-row[data-provider="${id}"]`), "[data-err]", e.message);
+  } finally {
+    if (form.isConnected) buttons.forEach((b) => (b.disabled = false));
   }
 }
 function openKeys() {
@@ -243,7 +280,7 @@ function renderQuestions() {
 function checkErrors() {
   state.setup.context = $("#context").value;
   const bad = checkSetup(state.setup);
-  $("#setupErrors").textContent = bad.join(" ");
+  setupNote(bad.join(" "), true);
   return bad;
 }
 function fillGradeBy() {
@@ -557,17 +594,31 @@ $("#nameDlg").addEventListener("close", async () => {
   const name = $("#presetName").value.trim();
   const samples = messagesFromLines($("#batchMsgs").value);
   try {
-    await api("/api/presets", { method: "POST", body: JSON.stringify({ name, setup: state.setup, samples }) });
+    await write("/api/presets", { method: "POST", body: JSON.stringify({ name, setup: state.setup, samples }) }, "lưu được preset");
     await loadPresets(name);
+    if (!state.presets.some((p) => p.name === name && p.own)) throw new Error("Không lưu được preset: máy chủ báo đã lưu nhưng danh sách chưa có nó.");
+    setupNote(`Đã lưu preset “${name}”.`, false);
   } catch (e) {
-    $("#setupErrors").textContent = e.message;
+    setupNote(e.message, true);
   }
 });
+function setupNote(text, isError) {
+  const el = $("#setupErrors");
+  el.textContent = text;
+  el.className = isError ? "error small" : "ok-msg small";
+  el.hidden = !text;
+}
 $("#deletePreset").addEventListener("click", async () => {
   const p = state.presets[$("#preset").value];
   if (!p?.own || !confirm(`Xoá preset “${p.name}”?`)) return;
-  await api(`/api/presets?name=${encodeURIComponent(p.name)}`, { method: "DELETE" });
-  await loadPresets();
+  try {
+    await write(`/api/presets?name=${encodeURIComponent(p.name)}`, { method: "DELETE" }, "xoá được preset");
+    await loadPresets();
+    if (state.presets.some((x) => x.name === p.name && x.own)) throw new Error("Không xoá được preset: nó vẫn còn trong danh sách.");
+    setupNote(`Đã xoá preset “${p.name}”.`, false);
+  } catch (e) {
+    setupNote(e.message, true);
+  }
 });
 $("#provider").addEventListener("change", () => (fillModels(), showKey()));
 $("#openKeys").addEventListener("click", openKeys);
