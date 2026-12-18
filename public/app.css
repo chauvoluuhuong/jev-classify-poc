@@ -34,6 +34,8 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .conn { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .sim-banner { padding: 10px 20px; background: var(--sim-bg); color: var(--sim); border-bottom: 2px solid var(--sim); }
 .sim-banner strong { letter-spacing: 0.06em; }
+.gw-banner { padding: 8px 20px; background: #eef1fb; color: #233a7a; border-bottom: 1px solid #c9d3f0; font-size: 13px; }
+.pill.warn { background: #eef1fb; color: #233a7a; }
 
 .grid { display: grid; grid-template-columns: minmax(340px, 5fr) 7fr; gap: 16px; padding: 16px 20px; align-items: start; }
 @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
@@ -122,3 +124,4 @@ button.danger { color: var(--bad); }
 dialog { border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 340px; }
 dialog input { width: 100%; }
 dialog label { display: grid; }
+button { white-space: nowrap; }

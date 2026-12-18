@@ -2,9 +2,11 @@
 
 A small local tool to try **TypeSafe's Jev** classification model ("System One") on your own context, requirements and messages, and to see the numbers that matter: the decision, its confidence, the probability of every option, latency, tokens and cost.
 
+Three ways to reach Jev, picked at the top of the page: **TypeSafe** directly, **OpenRouter**, or **Vercel AI Gateway**. Every result says which one it came from.
+
 Built to judge one question: can Jev be a light classification layer in front of a chat assistant for a small shop whose customers write Vietnamese, often without diacritics and with abbreviations ("k", "tn", "vạy")? The page is in Vietnamese; the code and this README are in English.
 
-> Not affiliated with TypeSafe. Messages you type are sent to TypeSafe (or OpenRouter if you pick it). Do not paste real customer data you are not allowed to share.
+> Not affiliated with TypeSafe, OpenRouter or Vercel. Messages you type are sent to the provider you pick (TypeSafe, OpenRouter or Vercel AI Gateway, which passes them on to TypeSafe). Do not paste real customer data you are not allowed to share.
 
 ## Run it
 
@@ -25,7 +27,21 @@ npm start                 # opens http://127.0.0.1:4870
 2. Put it in the file `.env` in this folder, on the line `TYPESAFE_API_KEY=` (after the `=`, no quotes needed).
 3. Reload the page. The badge at the top turns from **MÔ PHỎNG** to **gọi thật**; no restart needed.
 
-The key stays on your machine: the local server reads it from `.env` and sends it only in the `Authorization` header of requests to `api.typesafe.ai` (or `openrouter.ai` with `OPENROUTER_API_KEY`). It never reaches the page, the console log, exported files or any other host, and it is scrubbed from error messages. `.env` is gitignored.
+The key stays on your machine: the local server reads it from `.env` and sends it only in the `Authorization` header of requests to `api.typesafe.ai` (or `openrouter.ai` with `OPENROUTER_API_KEY`, or `ai-gateway.vercel.sh` with `AI_GATEWAY_API_KEY`). It never reaches the page, the console log, exported files or any other host, and it is scrubbed from error messages. `.env` is gitignored.
+
+### Through Vercel AI Gateway
+
+1. In the Vercel dashboard open **AI Gateway → API Keys** and click **Create key** (or `vercel ai-gateway api-keys create --name jev-poc`). Docs: <https://vercel.com/docs/ai-gateway/authentication-and-byok>.
+2. Put it in `.env` on the line `AI_GATEWAY_API_KEY=`, reload the page and pick **Vercel AI Gateway**.
+
+Caveats, from Vercel's own pages (18 Dec 2026):
+
+- **Jev is not in the gateway's free tier.** The model page says Jev "needs purchased AI Gateway Credits"; the monthly free credit does not cover it. Using the free credit at all also needs a payment method on the team (`403 customer_verification_required` otherwise).
+- The page uses the gateway's **TypeSafe-compatible route**, `POST https://ai-gateway.vercel.sh/typesafe/v1/systemone`, which "accepts TypeSafe's own request and response shapes", so the same typed answers (choice, confidence, probabilities, yes/no, score) come back. Jev is not available through chat completions. Docs: <https://vercel.com/docs/ai-gateway/sdks-and-apis/typesafe>.
+- Model ids: `typesafe-ai/jev`, `typesafe-ai/jev-1.16.0`, `typesafe-ai/jev-1.14.0`, `typesafe-ai/jev-1.13.0`.
+- Cost: the gateway reports it in `provider_metadata.gateway.cost` and the page shows that ("nhà cung cấp báo"). If it is missing, the page multiplies tokens by TypeSafe's list price and says it is an estimate. Vercel's catalog lists $0.04 per million input tokens ($0.02 for 1.16.0) and says the gateway adds no markup.
+- **Latency through a gateway has an extra hop** (this laptop → Vercel → TypeSafe), so it is not Jev's own speed. The page shows a note and a "+ chặng gateway" badge on every such result. Vercel documents no per-request timing field.
+- If an answer comes back without probabilities or confidence, the page says "không có qua nhà cung cấp này" instead of making one up.
 
 **Without a key** the page runs in **mô phỏng** (simulated) mode: no call is made; answers, confidences, timings and tokens are made up so you can try the interface. Simulated results have a dashed orange frame, a "MÔ PHỎNG · số giả" badge, "(giả)" after every number, `simulated: yes` in exports and `mo-phong` in exported file names.
 
@@ -54,7 +70,7 @@ Per call:
 | Gọi API | Measured in the local server: the time waiting for the API, **including the network from this laptop**. |
 | Thời gian phía API | Shown only if the API sends a `Server-Timing` header. TypeSafe documents no server-side timing, so network and model time cannot be separated here. |
 | Token đầu vào | `usage.input_tokens` from the API. |
-| Chi phí (cost) | Input tokens × the price table in `lib/cost.mjs` (output tokens are free). OpenRouter's own `usage.cost` is used when it sends one. For the `jev-latest` alias the price follows the model id the API says answered. |
+| Chi phí (cost) | The cost the provider reports when it sends one (OpenRouter `usage.cost`, Vercel `provider_metadata.gateway.cost`), labelled "nhà cung cấp báo". Otherwise input tokens × the price table in `lib/cost.mjs` (output tokens are free), labelled "ước tính". For an alias (`jev-latest`, `typesafe-ai/jev`) the price follows the model id the API says answered; if that is still an alias, no cost is shown. |
 
 Per batch: count, errors, accuracy against the expected answers (graded on the question you choose in "Chấm theo"), a confusion table (rows: expected, columns: model), latency min / median / p95 / max for both "Tổng" and "Gọi API", a histogram, messages per second (successful calls ÷ wall time; raise "Gọi song song" to test throughput), total input tokens and cost. Labels are compared without case or Vietnamese marks.
 
@@ -70,11 +86,13 @@ Every run can be exported as JSON (setup, settings, every result) or CSV.
 - Price: $0.042 per million input tokens; output free. `jev-1.16.0` has an introductory $0.021 until 31 Dec 2026 (UTC). The US-only endpoint `api.us.typesafe.ai` costs 1.1×.
 - Context: 64k tokens per request, 32k per question.
 - OpenRouter: `POST https://openrouter.ai/api/v1/decisions`, models `typesafe/jev-1.13`, `typesafe/jev-1.14` — <https://openrouter.ai/docs/guides/features/decisions>
+- Vercel AI Gateway: `POST https://ai-gateway.vercel.sh/typesafe/v1/systemone` (TypeSafe shapes), `Authorization: Bearer $AI_GATEWAY_API_KEY`; cost and `generationId` in `provider_metadata.gateway` — <https://vercel.com/docs/ai-gateway/sdks-and-apis/typesafe>, <https://vercel.com/ai-gateway/models/typesafe-ai/jev>
 
-Not found in the docs: any statement about Vietnamese (or a language list), numeric rate limits (shown only in the console), a server-side timing field, a request id in TypeSafe's response.
+Not found in the docs: a $5-a-month figure for Vercel's free credit (and Jev is excluded from it anyway), a choice or score example in the gateway's TypeSafe-compatible shape, any statement about Vietnamese (or a language list), numeric rate limits (shown only in the console), a server-side timing field, a request id in TypeSafe's response.
 
 ## Limits
 
+- Latency through OpenRouter or Vercel includes the gateway's own hop; compare providers only with that in mind.
 - Latency depends on your network and where you are; it includes the trip from this laptop to the API. Compare runs made from the same place.
 - Accuracy is only as good as your samples: the shipped ones are a few dozen made-up messages, not a benchmark.
 - Prices are a table in the code; check <https://docs.typesafe.ai/models> if they change.
@@ -86,7 +104,7 @@ Not found in the docs: any statement about Vietnamese (or a language list), nume
 npm test
 ```
 
-Covers the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing, and the proxy (the key goes only to the provider and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
+Covers the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing, and the proxy for all three providers (the key goes only to that provider's host and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
 
 ## License
 

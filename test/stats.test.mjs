@@ -81,6 +81,8 @@ test("cost: price table, the 1.16 introductory rate, the US factor, a provider-r
   assert.equal(pricePerMillion("jev-1.16.0", "2026-12-20T00:00:00Z"), 0.021);
   assert.equal(pricePerMillion("jev-1.16.0", "2027-01-02T00:00:00Z"), 0.042);
   assert.equal(pricePerMillion("jev-latest"), null, "an alias has no price until the API says which model answered");
+  assert.equal(pricePerMillion("typesafe-ai/jev-1.14.0"), 0.042);
+  assert.equal(pricePerMillion("typesafe-ai/jev"), null, "the gateway's alias has no price either");
   assert.equal(pricePerMillion("something-else"), null);
   assert.ok(Math.abs(callCost({ model: "jev-1.14.0", inputTokens: 1_000_000 }).usd - 0.042) < 1e-12);
   assert.ok(Math.abs(callCost({ model: "jev-1.14.0", inputTokens: 1_000_000, us: true }).usd - 0.0462) < 1e-12);

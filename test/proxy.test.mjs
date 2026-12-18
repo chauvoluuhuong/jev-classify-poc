@@ -130,3 +130,80 @@ test("OpenRouter: decisions endpoint, its own key, and its reported cost wins", 
   assert.equal(r.requestId, "gen-1");
   assert.equal(r.answers.spam.decision, "không");
 });
+
+test("Vercel AI Gateway: TypeSafe-compatible route, its own key, gateway cost and generation id", async () => {
+  const VKEY = "vck_gateway-SECRET-abcdef0123456789";
+  const route = {
+    type: "choice",
+    instructions: "Hướng nào?",
+    options: [{ name: "spam", description: "rác" }, { name: "giao dev", description: "" }],
+  };
+  const vsetup = { context: "Cửa hàng mẫu", questions: [route, { id: "spam", type: "yesno", instructions: "Spam?" }].map((q, i) => ({ id: i ? "spam" : "route", ...q })) };
+  const s = await start(
+    () =>
+      json(200, {
+        model: "typesafe-ai/jev",
+        answers: {
+          // The OpenAI-style shape (an array of {value, probability}) is read too, in case the gateway sends it.
+          route: { type: "choice", choice: "giao dev", confidence: 0.8, probabilities: [{ value: "spam", probability: 0.2 }, { value: "giao dev", probability: 0.8 }] },
+          spam: { type: "noul", noul: 0.05 },
+        },
+        usage: { input_tokens: 300, output_tokens: 0 },
+        provider_metadata: { gateway: { cost: "0.0000126", generationId: "gen_abc", routing: { finalProvider: "typesafe" }, note: `echo ${VKEY}` } },
+      }),
+    { AI_GATEWAY_API_KEY: VKEY },
+  );
+  try {
+    const text = await (await s.post("/api/classify", { provider: "vercel", model: "typesafe-ai/jev", setup: vsetup, message: "app loi" })).text();
+    assert.ok(!text.includes(VKEY), "key in the answer");
+    const d = JSON.parse(text);
+    assert.equal(d.ok, true);
+    assert.equal(d.provider, "vercel");
+    assert.equal(d.simulated, false);
+    assert.equal(d.answers.route.decision, "giao dev");
+    assert.deepEqual(d.answers.route.probabilities, { spam: 0.2, "giao dev": 0.8 });
+    assert.equal(d.answers.spam.decision, "không");
+    assert.equal(d.inputTokens, 300);
+    assert.equal(d.usd, 0.0000126);
+    assert.equal(d.costSource, "provider");
+    assert.equal(d.requestId, "gen_abc");
+    assert.equal(s.calls.length, 1);
+    assert.equal(s.calls[0].url, "https://ai-gateway.vercel.sh/typesafe/v1/systemone");
+    assert.equal(s.calls[0].init.headers.Authorization, `Bearer ${VKEY}`);
+    const sent = JSON.parse(s.calls[0].init.body);
+    assert.equal(sent.model, "typesafe-ai/jev");
+    assert.deepEqual(sent.state, { context: "Cửa hàng mẫu", message: "app loi" });
+    assert.deepEqual(sent.questions.route.criteria, { spam: "rác", "giao dev": null });
+    assert.equal(sent.questions.spam.type, "noul");
+    assert.ok(!s.calls[0].init.body.includes(VKEY));
+    const st = JSON.parse(await (await fetch(s.base + "/api/status")).text());
+    assert.equal(st.providers.vercel.hasKey, true);
+    assert.equal(st.providers.vercel.env, "AI_GATEWAY_API_KEY");
+    assert.equal(st.providers.vercel.gateway, true);
+    assert.equal(st.providers.typesafe.gateway, false);
+  } finally {
+    await s.close();
+  }
+});
+
+test("Vercel AI Gateway: no reported cost means the price table, marked as such; errors are scrubbed", async () => {
+  const VKEY = "vck_other-SECRET-9876543210";
+  const ok = await start(() => json(200, { model: "typesafe-ai/jev-1.14.0", answers: { spam: { type: "noul", noul: 0.7 } }, usage: { input_tokens: 1000 } }), { AI_GATEWAY_API_KEY: VKEY });
+  try {
+    const d = await (await ok.post("/api/classify", { provider: "vercel", model: "typesafe-ai/jev-1.14.0", setup, message: "x" })).json();
+    assert.equal(d.costSource, "price-table");
+    assert.ok(Math.abs(d.usd - 1000 * 0.042e-6) < 1e-15);
+  } finally {
+    await ok.close();
+  }
+  for (const reply of [() => json(403, { error: { type: "customer_verification_required", message: `card needed for ${VKEY}` } }), () => json(401, { error: `bad token Bearer ${VKEY}` })]) {
+    const s = await start(reply, { AI_GATEWAY_API_KEY: VKEY });
+    try {
+      const text = await (await s.post("/api/classify", { provider: "vercel", setup, message: "x" })).text();
+      assert.ok(!text.includes(VKEY), text);
+      assert.equal(JSON.parse(text).ok, false);
+    } finally {
+      await s.close();
+    }
+  }
+});

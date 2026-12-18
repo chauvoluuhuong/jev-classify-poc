@@ -81,6 +81,7 @@ function showKey() {
   const k = $("#keyState");
   k.textContent = p.hasKey ? `Đã có ${p.env} · gọi thật` : `Chưa có ${p.env} · MÔ PHỎNG`;
   k.className = p.hasKey ? "pill ok" : "pill sim";
+  $("#gatewayNote").hidden = !p.gateway;
   $("#simBanner").hidden = p.hasKey;
   document.body.classList.toggle("is-sim", !p.hasKey);
 }
@@ -204,10 +205,20 @@ document.querySelectorAll("[data-add]").forEach((b) =>
 $("#context").addEventListener("input", checkErrors);
 
 // ---- showing results ------------------------------------------------------------------------
-const simTag = (r) => (r.simulated ? `<span class="pill sim">MÔ PHỎNG · số giả</span>` : `<span class="pill ok">Gọi thật</span>`);
+const providerName = (id) => state.status?.providers?.[id]?.label || id;
+const viaGateway = (id) => !!state.status?.providers?.[id]?.gateway;
+// Every result says where it came from; through a gateway, latency has one more hop.
+const simTag = (r) =>
+  (r.simulated ? `<span class="pill sim">MÔ PHỎNG · số giả</span>` : `<span class="pill ok">Gọi thật</span>`) +
+  ` <span class="pill">qua ${esc(providerName(r.provider))}</span>` +
+  (viaGateway(r.provider) ? ` <span class="pill warn" title="Thời gian gồm thêm một chặng qua gateway">+ chặng gateway</span>` : "");
+const costHint = (r) =>
+  r.costSource === "provider" ? "nhà cung cấp báo" : r.costSource === "price-table" ? "ước tính: token × bảng giá" : r.costSource === "unknown" ? "không có giá cho model này" : "";
 
 function bars(probs, decision) {
   const rows = Object.entries(probs || {}).sort((a, b) => b[1] - a[1]);
+  // Never made up: if the provider sent none, say so.
+  if (!rows.length) return `<p class="muted small">Không có xác suất từng lựa chọn qua nhà cung cấp này.</p>`;
   return `<div class="bars">${rows
     .map(
       ([k, v]) => `<div class="bar ${sameLabel(k, decision) || String(k).startsWith(String(decision) + " ") ? "top" : ""}">
@@ -234,18 +245,18 @@ function oneResult(r) {
       return `<div class="answer">
         <div class="row between"><h4>${esc(id)}</h4><span class="muted small">${TYPE_NAME[a.type] || a.type}</span></div>
         <div class="decision">${val}</div>
-        <div class="muted small">Độ tin cậy ${conf}${a.confidenceDerived ? " · *API không trả confidence cho có/không; đây là xác suất của câu trả lời" : ""}</div>
+        <div class="muted small">Độ tin cậy ${a.confidence == null ? "không có qua nhà cung cấp này" : conf}${a.confidenceDerived ? " · *API không trả confidence cho có/không; đây là xác suất của câu trả lời" : ""}</div>
         ${bars(a.probabilities, a.decision)}</div>`;
     })
     .join("");
   return `<div class="result ${r.simulated ? "sim" : ""}">
-    <div class="row between">${simTag(r)}<span class="muted small">model trả lời: <code>${esc(r.model)}</code></span></div>
+    <div class="row between"><span>${simTag(r)}</span><span class="muted small">model trả lời: <code>${esc(r.model)}</code></span></div>
     <div class="metrics">
       ${metric("Tổng (đo trên máy này)", ms(r.ms), "trình duyệt → máy chủ cục bộ → API → về")}
       ${metric("Gọi API", ms(r.upstreamMs), "máy chủ cục bộ chờ API, gồm mạng")}
       ${metric("Thời gian phía API", r.serverTiming ? esc(r.serverTiming) : "không có", "API không báo")}
       ${metric("Token đầu vào", r.inputTokens ?? "—")}
-      ${metric("Chi phí", r.simulated ? "—" : formatUsd(r.usd), r.costSource === "provider" ? "nhà cung cấp báo" : "token × bảng giá")}
+      ${metric("Chi phí", r.simulated ? "—" : formatUsd(r.usd), costHint(r))}
     </div>
     ${answers}</div>`;
 }
@@ -284,13 +295,13 @@ function batchView(run) {
     })
     .join("");
   return `<div class="result ${run.simulated ? "sim" : ""}">
-    <div class="row between">${simTag(run)}<span class="muted small">${esc(run.provider)} · <code>${esc(run.model)}</code> · song song ${run.parallel}</span></div>
+    <div class="row between"><span>${simTag(run)}</span><span class="muted small"><code>${esc(run.model)}</code> · song song ${run.parallel}</span></div>
     <div class="metrics">
       ${metric("Số tin", s.count)}${metric("Lỗi", s.errors)}
       ${metric("Độ chính xác", s.accuracy.graded ? `${pct(s.accuracy.accuracy)}` : "—", s.accuracy.graded ? `${s.accuracy.correct}/${s.accuracy.graded} đúng · chấm theo “${esc(run.gradeBy)}”` : "")}
       ${metric("Tin / giây", s.perSecond == null ? "—" : s.perSecond.toFixed(2), `tổng ${ms(s.wallMs)}`)}
       ${metric("Token đầu vào", s.inputTokens)}
-      ${metric("Tổng chi phí", run.simulated ? "—" : formatUsd(s.usd))}
+      ${metric("Tổng chi phí", run.simulated ? "—" : formatUsd(s.usd), run.simulated ? "" : run.results.some((r) => r.costSource === "price-table") ? "có phần ước tính từ bảng giá" : "")}
     </div>
     ${latencyBlock(s.latency, "Tổng")}
     ${latencyBlock(s.upstream, "Gọi API")}

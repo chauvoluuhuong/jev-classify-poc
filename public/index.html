@@ -19,9 +19,12 @@
       </div>
     </header>
     <div id="simBanner" class="sim-banner" hidden>
-      <strong>MÔ PHỎNG</strong> · Chưa có khoá API trong <code>.env</code>: không gọi TypeSafe. Câu trả lời, độ tin cậy, thời gian, token đều là số giả để thử giao diện.
+      <strong>MÔ PHỎNG</strong> · Chưa có khoá của nhà cung cấp đang chọn trong <code>.env</code>: không gọi ra ngoài. Câu trả lời, độ tin cậy, thời gian, token đều là số giả để thử giao diện.
     </div>
 
+    <div id="gatewayNote" class="gw-banner" hidden>
+      Đi qua gateway: thời gian đo được gồm thêm một chặng (máy này → gateway → TypeSafe), nên <strong>không phải tốc độ riêng của Jev</strong>. So tốc độ thì so với cùng nhà cung cấp.
+    </div>
     <main class="grid">
       <section class="panel setup" aria-labelledby="setupTitle">
         <h2 id="setupTitle">Thiết lập</h2>
