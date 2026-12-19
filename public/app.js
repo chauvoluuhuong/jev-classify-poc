@@ -1,9 +1,11 @@
 // The page: edits the setup, calls the local server (/api/classify) and shows the numbers.
 // No API key ever reaches this page.
-import { batchSummary, latencyStats, histogram, stability, sameLabel } from "/lib/stats.mjs";
+import { batchSummary, latencyStats, histogram, stability, sameLabel, accuracy } from "/lib/stats.mjs";
 import { formatUsd } from "/lib/cost.mjs";
-import { checkSetup, messagesFromCsv, messagesFromLines } from "/lib/parse.mjs";
+import { setupProblems, messagesFromCsv, messagesFromLines, parseFreeState, simpleAsFree, MAX_CHOICES, MAX_LEVELS } from "/lib/parse.mjs";
 import { makeWrite, serverState } from "/lib/client.mjs";
+import { TYPE_LABELS, newQuestion, convertQuestion, duplicateQuestion, move } from "/lib/questions.mjs";
+import { limits } from "/lib/limits.mjs";
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -13,11 +15,18 @@ const pct = (v) => (v == null || !Number.isFinite(v) ? "—" : `${(v * 100).toFi
 const state = {
   status: null,
   presets: [],
-  setup: { context: "", questions: [] },
+  setup: { context: "", questions: [], stateMode: "simple", stateText: "" },
   samples: [],
+  lastOne: null,
   lastBatch: null,
   lastRepeat: null,
+  // The question batch accuracy is graded on: the object itself, so it follows a rename or a move.
+  gradeQ: null,
+  // Messages loaded from a CSV whose columns are named after questions (several graded at once).
+  csvBatch: null,
 };
+// What each question had under its other types, so switching type and back restores it.
+const kept = new WeakMap();
 
 // ---- talking to the local server ------------------------------------------------------------
 async function api(path, opts = {}) {
@@ -30,7 +39,7 @@ const write = makeWrite();
 
 // Which page this is, and whether the server running is the same version.
 const PAGE_BUILD = document.querySelector('meta[name="jev-build"]')?.content || "";
-const PAGE_API = 3;
+const PAGE_API = 4;
 function showServerState() {
   const st = state.status;
   const s = serverState(st, PAGE_BUILD, PAGE_API);
@@ -49,17 +58,18 @@ function showServerState() {
 const provider = () => $("#provider").value;
 const model = () => $("#model").value;
 const simulated = () => !state.status?.providers?.[provider()]?.hasKey;
+const longCtx = () => $("#longCtx").checked && !$("#longCtx").disabled;
 
-// One call, timed here (the "Tổng" number).
-async function classifyOne(message) {
+// One call, timed here (the "Tổng" number). `setup` defaults to the one being edited.
+async function classifyOne(message, setup = state.setup) {
   const t0 = performance.now();
   let r;
   try {
-    r = await api("/api/classify", { method: "POST", body: JSON.stringify({ provider: provider(), model: model(), setup: state.setup, message }) });
+    r = await api("/api/classify", { method: "POST", body: JSON.stringify({ provider: provider(), model: model(), longContext: longCtx(), setup, message }) });
   } catch (e) {
     r = { ok: false, error: e.message };
   }
-  return { ...r, ms: performance.now() - t0, message };
+  return { ...r, ms: performance.now() - t0, message, longContext: longCtx() };
 }
 
 // A pool of `n` workers over `items`; `stop()` ends it after the calls in flight.
@@ -204,6 +214,16 @@ function showKey() {
   $("#simBanner").hidden = p.hasKey;
   $("#simWhy").textContent = `${p.label} chưa có khoá`;
   document.body.classList.toggle("is-sim", !p.hasKey);
+  // Long context is TypeSafe's own header: offered only where it is known to arrive.
+  const lc = $("#longCtx");
+  lc.disabled = !p.longContext;
+  if (!p.longContext) lc.checked = false;
+  $("#longCtxWhy").hidden = !!p.longContext;
+  $("#longCtxWhy").textContent = p.longContext ? "" : `Không bật được qua ${p.label}: ${p.longContextWhy || "chưa rõ gateway có chuyển header này."}`;
+  showLimit();
+}
+function showLimit() {
+  $("#limitNow").textContent = limits(longCtx()).label;
 }
 
 // ---- presets --------------------------------------------------------------------------------
@@ -220,109 +240,216 @@ async function loadPresets(select) {
 function usePreset(i) {
   const p = state.presets[i];
   if (!p) return;
-  state.setup = structuredClone(p.setup);
+  state.setup = { stateMode: "simple", stateText: "", ...structuredClone(p.setup) };
   state.samples = p.samples || [];
+  state.gradeQ = null;
+  state.csvBatch = null;
+  $("#csvNote").hidden = true;
   $("#context").value = state.setup.context || "";
+  $("#stateText").value = state.setup.stateText || "";
+  setStateMode(state.setup.stateMode, false);
   $("#deletePreset").hidden = !p.own;
   renderQuestions();
   $("#batchMsgs").value = state.samples.map((s) => (s.expected ? `${s.text}\t${s.expected}` : s.text)).join("\n");
 }
 
-// ---- the requirements editor ----------------------------------------------------------------
+// ---- the question editor --------------------------------------------------------------------
 const TYPE_NAME = { choice: "Chọn một", yesno: "Có / không", score: "Thang điểm" };
-function newQuestion(type) {
-  const n = state.setup.questions.length + 1;
-  if (type === "choice") return { id: `cau_${n}`, type, instructions: "", options: [{ name: "", description: "" }, { name: "", description: "" }] };
-  if (type === "yesno") return { id: `cau_${n}`, type, instructions: "", yes: "", no: "" };
-  return { id: `cau_${n}`, type, instructions: "", levels: ["", "", ""] };
+const qs = () => state.setup.questions;
+const names = (except) => qs().filter((q) => q !== except).map((q) => q.id);
+const typeSelect = (q, qi) =>
+  `<select data-type="${qi}" aria-label="Kiểu của câu hỏi ${qi + 1}">${Object.entries(TYPE_LABELS)
+    .map(([t, l]) => `<option value="${t}" ${q.type === t ? "selected" : ""}>${esc(l)}</option>`)
+    .join("")}</select>`;
+
+function criteriaEditor(q, qi) {
+  if (q.type === "choice") {
+    const n = q.options.length;
+    return `<div class="crit-head"><span class="field-label">Lựa chọn <span class="muted">(${n}/${MAX_CHOICES}; tên là thứ API trả về, mô tả không bắt buộc)</span></span></div>
+      <div class="table-wrap"><table class="opts"><thead><tr><th>Tên lựa chọn</th><th>Mô tả</th><th><span class="sr-only">Bỏ</span></th></tr></thead><tbody>${q.options
+        .map(
+          (o, oi) => `<tr>
+          <td><input data-q="${qi}" data-o="${oi}" data-k="name" value="${esc(o.name)}" aria-label="Tên lựa chọn ${oi + 1}" /></td>
+          <td><input data-q="${qi}" data-o="${oi}" data-k="description" value="${esc(o.description)}" aria-label="Mô tả lựa chọn ${oi + 1}" /></td>
+          <td><button class="ghost small" data-delopt="${qi}:${oi}" aria-label="Bỏ lựa chọn ${oi + 1}">×</button></td></tr>`,
+        )
+        .join("")}</tbody></table></div>
+      <button class="ghost small" data-addopt="${qi}" ${n >= MAX_CHOICES ? `disabled title="Tối đa ${MAX_CHOICES} lựa chọn"` : ""}>+ Lựa chọn</button>`;
+  }
+  if (q.type === "yesno")
+    return `<p class="muted small">Câu trả lời là xác suất “có” từ 0 đến 1. Hai mô tả dưới đây không bắt buộc.</p>
+      <div class="two">
+        <label>“Có” (true) nghĩa là <input data-q="${qi}" data-k="yes" value="${esc(q.yes)}" /></label>
+        <label>“Không” (false) nghĩa là <input data-q="${qi}" data-k="no" value="${esc(q.no)}" /></label></div>`;
+  const n = q.levels.length;
+  return `<p class="muted small">Mô tả từng mức, theo thứ tự từ thấp tới cao (${n}/${MAX_LEVELS} mức). Mức đầu là 0; điểm trả về là mức kỳ vọng (có thể lẻ).</p>
+    <ol class="levels" start="0">${q.levels
+      .map((l, li) => `<li><span class="lvl-n" aria-hidden="true">${li}</span><input data-q="${qi}" data-l="${li}" value="${esc(l)}" aria-label="Mức ${li}" /> <button class="ghost small" data-dellvl="${qi}:${li}" aria-label="Bỏ mức ${li}">×</button></li>`)
+      .join("")}</ol>
+    <button class="ghost small" data-addlvl="${qi}" ${n >= MAX_LEVELS ? `disabled title="Tối đa ${MAX_LEVELS} mức"` : ""}>+ Mức</button>`;
 }
+
 function renderQuestions() {
-  const box = $("#questions");
-  box.innerHTML = state.setup.questions
-    .map((q, qi) => {
-      const head = `<div class="q-head row">
-        <span class="tag">${TYPE_NAME[q.type]}</span>
-        <label>Mã <input data-q="${qi}" data-k="id" value="${esc(q.id)}" size="12" spellcheck="false" /></label>
-        <span class="grow"></span>
-        <button class="ghost small" data-up="${qi}" ${qi ? "" : "disabled"} aria-label="Lên">↑</button>
-        <button class="ghost small danger" data-del="${qi}">Bỏ</button>
+  const list = qs();
+  $("#qCount").textContent = `(${list.length})`;
+  $("#questions").innerHTML = list
+    .map(
+      (q, qi) => `<div class="question" data-qbox="${qi}">
+      <div class="q-head">
+        <span class="q-num" aria-hidden="true">${qi + 1}</span>
+        <label class="q-name">Tên <input data-q="${qi}" data-k="id" value="${esc(q.id)}" spellcheck="false" autocomplete="off" aria-describedby="qerr${qi}" /></label>
+        <label class="q-type">Kiểu ${typeSelect(q, qi)}</label>
+        <div class="q-tools">
+          <button class="ghost small" data-mv="${qi}:-1" ${qi ? "" : "disabled"} aria-label="Đưa câu hỏi ${qi + 1} lên">↑</button>
+          <button class="ghost small" data-mv="${qi}:1" ${qi < list.length - 1 ? "" : "disabled"} aria-label="Đưa câu hỏi ${qi + 1} xuống">↓</button>
+          <button class="ghost small" data-dup="${qi}">Nhân bản</button>
+          <button class="ghost small danger" data-del="${qi}">Xoá</button>
+        </div>
       </div>
-      <label class="field-label">Câu hỏi / chỉ dẫn</label>
-      <textarea rows="2" data-q="${qi}" data-k="instructions">${esc(q.instructions)}</textarea>`;
-      let body = "";
-      if (q.type === "choice")
-        body =
-          `<table class="opts"><thead><tr><th>Lựa chọn</th><th>Mô tả (không bắt buộc)</th><th></th></tr></thead><tbody>` +
-          q.options
-            .map(
-              (o, oi) => `<tr>
-              <td><input data-q="${qi}" data-o="${oi}" data-k="name" value="${esc(o.name)}" /></td>
-              <td><input data-q="${qi}" data-o="${oi}" data-k="description" value="${esc(o.description)}" /></td>
-              <td><button class="ghost small" data-delopt="${qi}:${oi}" aria-label="Bỏ lựa chọn">×</button></td></tr>`,
-            )
-            .join("") +
-          `</tbody></table><button class="ghost small" data-addopt="${qi}">+ Lựa chọn</button>`;
-      if (q.type === "yesno")
-        body = `<div class="two">
-          <label>“Có” nghĩa là <input data-q="${qi}" data-k="yes" value="${esc(q.yes)}" /></label>
-          <label>“Không” nghĩa là <input data-q="${qi}" data-k="no" value="${esc(q.no)}" /></label></div>`;
-      if (q.type === "score")
-        body =
-          `<p class="muted small">Các mức từ thấp tới cao (1 đến 10 mức). Điểm trả về là mức kỳ vọng, đếm từ 0.</p><ol class="levels" start="0">` +
-          q.levels.map((l, li) => `<li><input data-q="${qi}" data-l="${li}" value="${esc(l)}" /> <button class="ghost small" data-dellvl="${qi}:${li}" aria-label="Bỏ mức">×</button></li>`).join("") +
-          `</ol><button class="ghost small" data-addlvl="${qi}">+ Mức</button>`;
-      return `<div class="question">${head}${body}</div>`;
-    })
+      <p class="small warn-msg" data-qnote="${qi}" hidden></p>
+      <label class="field-label" for="qi${qi}">Câu hỏi <span class="muted">(instructions: hỏi gì, bằng lời)</span></label>
+      <textarea id="qi${qi}" rows="2" data-q="${qi}" data-k="instructions">${esc(q.instructions)}</textarea>
+      ${criteriaEditor(q, qi)}
+      <p class="small error" id="qerr${qi}" data-qerr="${qi}" role="alert" hidden></p>
+    </div>`,
+    )
     .join("");
   checkErrors();
   fillGradeBy();
+  updateCompareButton();
 }
+
+// Problems shown where they are: under each question, under the state, and all of them in one line.
 function checkErrors() {
   state.setup.context = $("#context").value;
-  const bad = checkSetup(state.setup);
-  setupNote(bad.join(" "), true);
-  return bad;
+  state.setup.stateText = $("#stateText").value;
+  const probs = setupProblems(state.setup);
+  document.querySelectorAll("[data-qerr]").forEach((el) => {
+    const mine = probs.filter((p) => p.q === +el.dataset.qerr).map((p) => p.msg.replace(/^[^:]*: /, ""));
+    el.textContent = mine.join(" · ");
+    el.hidden = !mine.length;
+    el.closest(".question").classList.toggle("has-error", !!mine.length);
+  });
+  const st = probs.find((p) => p.q === "state");
+  $("#stateErr").textContent = st ? st.msg.replace(/^State tự do: /, "") : "";
+  $("#stateErr").hidden = !st;
+  $("#stateText").setAttribute("aria-invalid", String(!!st));
+  document.querySelectorAll('[data-k="id"]').forEach((el) => el.setAttribute("aria-invalid", String(probs.some((p) => p.q === +el.dataset.q && p.field === "id"))));
+  const free = state.setup.stateMode === "free";
+  const parsed = free ? parseFreeState(state.setup.stateText) : null;
+  $("#stateWarn").hidden = !(free && parsed.ok && !parsed.hasPlaceholder);
+  setupNote(probs.length ? `Chưa gửi được: ${probs.map((p) => p.msg).join(" · ")}` : "", true);
+  return probs.map((p) => p.msg);
 }
+
+// "Chấm theo câu hỏi": keeps the same question across renames, moves and type changes.
 function fillGradeBy() {
   const g = $("#gradeBy");
-  const prev = g.value;
-  g.innerHTML = state.setup.questions.map((q) => `<option>${esc(q.id)}</option>`).join("");
-  if ([...g.options].some((o) => o.value === prev)) g.value = prev;
+  const list = qs();
+  if (!list.includes(state.gradeQ)) state.gradeQ = list[0] || null;
+  g.innerHTML = list.map((q, i) => `<option value="${i}">${esc(q.id || `câu hỏi ${i + 1}`)}</option>`).join("");
+  g.value = String(Math.max(0, list.indexOf(state.gradeQ)));
 }
+const gradeName = () => state.gradeQ?.id || qs()[0]?.id;
+$("#gradeBy").addEventListener("change", (e) => (state.gradeQ = qs()[+e.target.value]));
 
 $("#questions").addEventListener("input", (e) => {
   const t = e.target;
-  const q = state.setup.questions[t.dataset.q];
-  if (!q) return;
+  const q = qs()[t.dataset.q];
+  if (!q || t.dataset.type != null) return;
   if (t.dataset.o != null) q.options[t.dataset.o][t.dataset.k] = t.value;
   else if (t.dataset.l != null) q.levels[t.dataset.l] = t.value;
   else q[t.dataset.k] = t.value;
   checkErrors();
   if (t.dataset.k === "id") fillGradeBy();
 });
+
+// Changing a question's type keeps its name and instructions, carries criteria across where they
+// fit, and remembers the rest so switching back restores it.
+$("#questions").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.dataset.type == null) return;
+  const qi = +t.dataset.type;
+  const old = qs()[qi];
+  const r = convertQuestion(old, t.value, kept.get(old) || {});
+  qs()[qi] = r.question;
+  kept.set(r.question, r.kept);
+  if (state.gradeQ === old) state.gradeQ = r.question;
+  renderQuestions();
+  const note = document.querySelector(`[data-qnote="${qi}"]`);
+  if (r.dropped) {
+    note.textContent = `Đã đổi kiểu: ${r.dropped} mục không vừa kiểu mới nên chưa dùng. Đổi lại kiểu cũ để lấy lại đúng như trước.`;
+    note.hidden = false;
+  }
+  document.querySelector(`[data-type="${qi}"]`)?.focus();
+});
+
+const hasContent = (q) =>
+  [q.instructions, q.yes, q.no, ...(q.levels || []), ...(q.options || []).flatMap((o) => [o.name, o.description])].some((s) => String(s ?? "").trim());
+
 $("#questions").addEventListener("click", (e) => {
-  const d = e.target.dataset;
-  const qs = state.setup.questions;
-  if (d.del != null) qs.splice(+d.del, 1);
-  else if (d.up != null) [qs[d.up - 1], qs[d.up]] = [qs[d.up], qs[d.up - 1]];
-  else if (d.addopt != null) qs[d.addopt].options.push({ name: "", description: "" });
-  else if (d.delopt) {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const d = b.dataset;
+  const list = qs();
+  let focus = null;
+  if (d.del != null) {
+    const q = list[+d.del];
+    if (hasContent(q) && !confirm(`Xoá câu hỏi “${q.id}”?`)) return;
+    list.splice(+d.del, 1);
+    focus = "#addQuestion";
+  } else if (d.mv) {
+    const [i, dir] = d.mv.split(":").map(Number);
+    const j = move(list, i, dir);
+    focus = `[data-mv="${j}:${dir}"]`;
+  } else if (d.dup != null) {
+    const i = +d.dup;
+    list.splice(i + 1, 0, duplicateQuestion(list[i], names()));
+    focus = `[data-q="${i + 1}"][data-k="id"]`;
+  } else if (d.addopt != null) {
+    const q = list[d.addopt];
+    if (q.options.length < MAX_CHOICES) q.options.push({ name: "", description: "" });
+    focus = `[data-q="${d.addopt}"][data-o="${q.options.length - 1}"][data-k="name"]`;
+  } else if (d.delopt) {
     const [q, o] = d.delopt.split(":");
-    qs[q].options.splice(+o, 1);
-  } else if (d.addlvl != null) qs[d.addlvl].levels.length < 10 && qs[d.addlvl].levels.push("");
-  else if (d.dellvl) {
+    list[q].options.splice(+o, 1);
+  } else if (d.addlvl != null) {
+    const q = list[d.addlvl];
+    if (q.levels.length < MAX_LEVELS) q.levels.push("");
+    focus = `[data-q="${d.addlvl}"][data-l="${q.levels.length - 1}"]`;
+  } else if (d.dellvl) {
     const [q, l] = d.dellvl.split(":");
-    qs[q].levels.splice(+l, 1);
+    list[q].levels.splice(+l, 1);
   } else return;
   renderQuestions();
+  if (focus) document.querySelector(focus)?.focus();
 });
-document.querySelectorAll("[data-add]").forEach((b) =>
-  b.addEventListener("click", () => {
-    state.setup.questions.push(newQuestion(b.dataset.add));
-    renderQuestions();
-  }),
-);
+$("#addQuestion").addEventListener("click", () => {
+  qs().push(newQuestion("choice", names()));
+  renderQuestions();
+  document.querySelector(`[data-q="${qs().length - 1}"][data-k="id"]`)?.focus();
+});
 $("#context").addEventListener("input", checkErrors);
+
+// ---- state: simple form or free JSON --------------------------------------------------------
+function setStateMode(mode, fromUser = true) {
+  state.setup.stateMode = mode === "free" ? "free" : "simple";
+  const free = state.setup.stateMode === "free";
+  document.querySelectorAll('[name="stateMode"]').forEach((r) => (r.checked = r.value === state.setup.stateMode));
+  $("#simpleState").hidden = free;
+  $("#freeState").hidden = !free;
+  // First switch: start from what the simple form would send.
+  if (free && fromUser && !$("#stateText").value.trim()) $("#stateText").value = simpleAsFree({ context: $("#context").value });
+  checkErrors();
+}
+document.querySelectorAll('[name="stateMode"]').forEach((r) => r.addEventListener("change", () => setStateMode(r.value)));
+$("#stateText").addEventListener("input", checkErrors);
+$("#stateFromSimple").addEventListener("click", () => {
+  if ($("#stateText").value.trim() && !confirm("Thay state đang viết bằng context của dạng đơn giản?")) return;
+  $("#stateText").value = simpleAsFree({ context: $("#context").value });
+  checkErrors();
+});
+$("#longCtx").addEventListener("change", showLimit);
 
 // ---- showing results ------------------------------------------------------------------------
 const providerName = (id) => state.status?.providers?.[id]?.label || id;
@@ -355,9 +482,26 @@ function metric(label, value, hint) {
   return `<div class="metric"><span class="m-label">${label}</span><span class="m-val${plain ? " plain" : ""}">${value}</span>${hint ? `<span class="m-hint">${hint}</span>` : ""}</div>`;
 }
 
-function oneResult(r) {
-  if (!r.ok) return `<div class="result error-box"><strong>Lỗi</strong> ${esc(r.error)} ${metric("Tổng", ms(r.ms))}</div>`;
-  const answers = Object.entries(r.answers || {})
+// Input tokens against the limit in force for this call (per request, or per state + one question).
+function tokenHint(r, per = "perRequest") {
+  if (!Number.isFinite(r.inputTokens)) return "";
+  const lim = limits(!!r.longContext);
+  const cap = lim[per];
+  const share = r.inputTokens / cap;
+  const what = per === "perRequest" ? "mỗi lần gọi" : "state + một câu hỏi";
+  return `${(share * 100).toFixed(share < 0.01 ? 2 : 1)}% của ${cap / 1000}k (${what})${share > 1 ? " — VƯỢT" : ""}${r.simulated ? " · token ước" : ""}`;
+}
+
+// The API's own complaints (422), one line per field, under the question they are about.
+function fieldErrors(fe) {
+  if (!fe) return "";
+  return `<div class="field-errors">${Object.entries(fe)
+    .map(([k, lines]) => `<div><strong>${k === "state" ? "state" : k ? `Câu hỏi “${esc(k)}”` : "Yêu cầu"}</strong><ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div>`)
+    .join("")}</div>`;
+}
+
+function answersView(answers) {
+  return Object.entries(answers || {})
     .map(([id, a]) => {
       if (a.error) return `<div class="answer"><h4>${esc(id)}</h4><p class="error">${esc(a.error)}</p></div>`;
       const conf = a.confidence == null ? "—" : pct(a.confidence) + (a.confidenceDerived ? "*" : "");
@@ -369,17 +513,133 @@ function oneResult(r) {
         ${bars(a.probabilities, a.decision)}</div>`;
     })
     .join("");
+}
+
+function oneResult(r) {
+  if (!r.ok)
+    return `<div class="result error-box ${r.simulated ? "sim" : ""}">
+      ${r.provider ? `<div>${simTag(r)}</div>` : ""}
+      <p><strong>Lỗi</strong> ${esc(r.error)}</p>${fieldErrors(r.fieldErrors)}
+      <div class="metrics">${metric("Tổng", ms(r.ms))}${metric("Gọi API", ms(r.upstreamMs))}</div>
+      ${rawBlock(r)}
+      <div class="row"><button class="ghost" data-export="json">Xuất JSON</button></div></div>`;
   return `<div class="result ${r.simulated ? "sim" : ""}">
-    <div class="row between"><span>${simTag(r)}</span><span class="muted small">model trả lời: <code>${esc(r.model)}</code></span></div>
+    <div class="row between wrap"><span>${simTag(r)}${r.longContext ? ` <span class="pill">ngữ cảnh dài</span>` : ""}</span><span class="muted small">model trả lời: <code>${esc(r.model)}</code></span></div>
     <div class="metrics">
       ${metric("Tổng (đo trên máy này)", ms(r.ms), "trình duyệt → máy chủ cục bộ → API → về")}
       ${metric("Gọi API", ms(r.upstreamMs), "máy chủ cục bộ chờ API, gồm mạng")}
       ${metric("Thời gian phía API", r.serverTiming ? esc(r.serverTiming) : "không có", "API không báo")}
-      ${metric("Token đầu vào", r.inputTokens ?? "—")}
+      ${metric("Token đầu vào", r.inputTokens ?? "—", tokenHint(r))}
       ${metric("Chi phí", r.simulated ? "—" : formatUsd(r.usd), costHint(r))}
     </div>
-    ${answers}</div>`;
+    ${answersView(r.answers)}
+    ${rawBlock(r)}
+    <div class="row"><button class="ghost" data-export="json">Xuất JSON</button></div></div>`;
 }
+
+// ---- raw data: exactly what went out and what came back -------------------------------------
+// The server never puts the key or the Authorization header here; it is scrubbed there too.
+const rawTexts = new Map();
+let rawSeq = 0;
+const pretty = (text) => {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+};
+const headerLines = (h) => Object.entries(h || {}).map(([k, v]) => `${k}: ${v}`).join("\n");
+const bytes = (s) => new TextEncoder().encode(String(s ?? "")).length;
+
+function rawBlock(r, open = false) {
+  const raw = r.raw;
+  const id = `raw${++rawSeq}`;
+  if (!raw)
+    return `<details class="raw"><summary>Dữ liệu thô</summary><p class="muted small">Không có lần gọi nào ra ngoài cho kết quả này (bị chặn trước khi gửi).</p></details>`;
+  const req = raw.request;
+  const res = raw.response;
+  rawTexts.set(id, { req: req?.body ?? "", res: res?.body ?? "", reqHeaders: headerLines(req?.headers), resHeaders: headerLines(res?.headers) });
+  const status = res ? `HTTP ${res.status}${res.statusText ? " " + esc(res.statusText) : ""}` : "không có câu trả lời";
+  return `<details class="raw" data-raw-id="${id}" ${open ? "open" : ""}>
+    <summary>Dữ liệu thô <span class="muted small">· ${status}${raw.simulated ? " · MÔ PHỎNG" : ""}</span></summary>
+    ${raw.simulated ? `<p class="sim-note small"><strong>MÔ PHỎNG:</strong> chưa gọi ra ngoài. Yêu cầu dưới đây đúng là thứ sẽ được gửi khi có khoá; câu trả lời là giả, do máy chủ cục bộ tạo theo khuôn của TypeSafe.</p>` : ""}
+    <label class="check small"><input type="checkbox" data-pretty /> <span>Xuống dòng cho dễ đọc <span class="muted">(định dạng lại JSON; nút Chép luôn chép bản gốc)</span></span></label>
+    <h5>Yêu cầu gửi đi</h5>
+    <p class="small mono raw-url">${esc(req.method)} ${esc(req.url || "(chưa có địa chỉ)")}</p>
+    <pre class="raw-pre small" aria-label="Header của yêu cầu">${esc(headerLines(req.headers))}</pre>
+    <p class="muted small">Header <code>Authorization</code> có gửi nhưng không hiện ở đây: nó chứa khoá.</p>
+    <div class="row between"><span class="small">Thân yêu cầu · ${bytes(req.body)} byte</span><span class="row"><button type="button" class="ghost small" data-copy="${id}:req">Chép yêu cầu</button><span class="muted small" data-copied="${id}:req" role="status"></span></span></div>
+    <pre class="raw-pre" data-body="req" tabindex="0" aria-label="Thân yêu cầu">${esc(req.body)}</pre>
+    <h5>Câu trả lời nhận về</h5>
+    ${
+      res
+        ? `<p class="small mono">${status}</p>
+      <pre class="raw-pre small" aria-label="Header của câu trả lời">${esc(headerLines(res.headers)) || "(không có header)"}</pre>
+      ${res.droppedHeaders?.length ? `<p class="muted small">Không hiện (có thể chứa thông tin đăng nhập): ${res.droppedHeaders.map(esc).join(", ")}.</p>` : ""}
+      <div class="row between"><span class="small">Thân câu trả lời · ${bytes(res.body)} byte</span><span class="row"><button type="button" class="ghost small" data-copy="${id}:res">Chép câu trả lời</button><span class="muted small" data-copied="${id}:res" role="status"></span></span></div>
+      <pre class="raw-pre" data-body="res" tabindex="0" aria-label="Thân câu trả lời">${esc(res.body)}</pre>`
+        : `<p class="muted small">Không có câu trả lời: không gọi tới được nhà cung cấp.</p>`
+    }
+  </details>`;
+}
+
+document.addEventListener("change", (e) => {
+  if (!e.target.matches("[data-pretty]")) return;
+  const box = e.target.closest(".raw");
+  const t = rawTexts.get(box.dataset.rawId);
+  for (const pre of box.querySelectorAll("[data-body]")) pre.textContent = e.target.checked ? pretty(t[pre.dataset.body]) : t[pre.dataset.body];
+});
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-copy]");
+  if (!b) return;
+  const [id, part] = b.dataset.copy.split(":");
+  const out = document.querySelector(`[data-copied="${b.dataset.copy}"]`);
+  const text = rawTexts.get(id)[part];
+  // The clipboard API needs a permission some windows refuse; the older copy command does not.
+  const legacy = () => {
+    const ta = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+    ta.style.cssText = "position:fixed;left:-9999px;top:0";
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    b.focus();
+    return ok;
+  };
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    ok = legacy();
+  }
+  if (!ok) {
+    // Last resort: select the text so ⌘C / Ctrl+C copies it.
+    const pre = b.closest(".raw").querySelector(`[data-body="${part}"]`);
+    getSelection().selectAllChildren(pre);
+  }
+  out.textContent = ok ? "Đã chép." : "Trình duyệt không cho chép; đã chọn sẵn, nhấn ⌘C.";
+  setTimeout(() => (out.textContent = ""), 3000);
+});
+
+// One raw block at a time for a run of many calls, picked by call number.
+function rawPicker(run, kind) {
+  const n = run.results.length;
+  if (!n) return "";
+  const label = (r, i) => (r.label ? `${i + 1} · ${r.label}` : `${i + 1} · ${String(r.message).slice(0, 40)}`);
+  return `<div class="raw-pick">
+    <label>Dữ liệu thô của lần gọi <select data-rawpick="${kind}">${run.results.map((r, i) => `<option value="${i}">${esc(label(r, i))}</option>`).join("")}</select></label>
+    <div data-rawview="${kind}">${rawBlock(run.results[0])}</div></div>`;
+}
+function showRaw(kind, i, open) {
+  const run = { batch: state.lastBatch, repeat: state.lastRepeat, compare: state.lastCompare }[kind];
+  const view = document.querySelector(`[data-rawview="${kind}"]`);
+  if (!run || !view) return;
+  document.querySelector(`[data-rawpick="${kind}"]`).value = String(i);
+  view.innerHTML = rawBlock(run.results[i], open);
+  if (open) view.scrollIntoView({ block: "nearest" });
+}
+document.addEventListener("change", (e) => e.target.dataset.rawpick && showRaw(e.target.dataset.rawpick, +e.target.value, true));
 
 function histo(h, label = "ms") {
   if (!h.length) return "";
@@ -396,11 +656,11 @@ function latencyBlock(st, title) {
 
 function confusion(acc) {
   if (!acc.graded) return `<p class="muted small">Không có đáp án mong đợi nên không chấm độ chính xác.</p>`;
-  return `<table class="confusion"><caption>Bảng nhầm lẫn (hàng: mong đợi, cột: mô hình trả)</caption>
+  return `<p class="muted small table-title">Bảng nhầm lẫn của “${esc(state.lastBatch?.gradeBy ?? "")}” (hàng: mong đợi, cột: mô hình trả)</p><div class="table-wrap"><table class="confusion">
     <thead><tr><th></th>${acc.labels.map((l) => `<th>${esc(l)}</th>`).join("")}</tr></thead><tbody>
     ${acc.labels
       .map((e) => `<tr><th>${esc(e)}</th>${acc.labels.map((g) => `<td class="${e === g ? "diag" : acc.cells[e][g] ? "off" : ""}">${acc.cells[e][g] || ""}</td>`).join("")}</tr>`)
-      .join("")}</tbody></table>`;
+      .join("")}</tbody></table></div>`;
 }
 
 function batchView(run) {
@@ -409,7 +669,7 @@ function batchView(run) {
     .map((r, i) => {
       const a = r.ok ? r.answers?.[run.gradeBy] : null;
       const ok = r.expected ? (a && sameLabel(r.expected, a.decision) ? "✓" : "✗") : "";
-      return `<tr class="${ok === "✗" || !r.ok ? "bad" : ""}"><td>${i + 1}</td><td>${esc(r.message)}</td><td>${esc(r.expected)}</td>
+      return `<tr class="${ok === "✗" || !r.ok ? "bad" : ""}"><td><button type="button" class="ghost small" data-raw-of="${i}" aria-label="Dữ liệu thô của lần gọi ${i + 1}" title="Xem dữ liệu thô">${i + 1}</button></td><td>${esc(r.message)}</td><td>${esc(r.expected)}</td>
         <td>${r.ok ? esc(a?.decision) : `<span class="error">${esc(r.error)}</span>`}</td><td>${a?.confidence == null ? "—" : pct(a.confidence)}</td>
         <td>${ms(r.ms)}</td><td>${ms(r.upstreamMs)}</td><td>${r.inputTokens ?? "—"}</td><td>${ok}</td></tr>`;
     })
@@ -426,10 +686,24 @@ function batchView(run) {
     ${latencyBlock(s.latency, "Tổng")}
     ${latencyBlock(s.upstream, "Gọi API")}
     ${histo(s.histogram)}
+    ${perQuestionAccuracy(run)}
     ${confusion(s.accuracy)}
     <div class="row"><button class="ghost" data-export="json">Xuất JSON</button><button class="ghost" data-export="csv">Xuất CSV</button></div>
-    <div class="table-wrap"><table class="results"><thead><tr><th>#</th><th>Tin</th><th>Mong đợi</th><th>Mô hình</th><th>Tin cậy</th><th>Tổng</th><th>API</th><th>Token</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="table-wrap"><table class="results"><caption class="muted small">Bấm số thứ tự để xem dữ liệu thô của lần gọi đó.</caption><thead><tr><th>#</th><th>Tin</th><th>Mong đợi</th><th>Mô hình</th><th>Tin cậy</th><th>Tổng</th><th>API</th><th>Token</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${rawPicker(run, "batch")}
   </div>`;
+}
+
+// Accuracy of every question that has expected answers (CSV columns named after questions).
+function perQuestionAccuracy(run) {
+  const keys = [...new Set(run.results.flatMap((r) => Object.keys(r.expect || {})))];
+  if (keys.length < 2 && !(keys.length === 1 && keys[0] !== run.gradeBy)) return "";
+  const rows = keys.map((k) => {
+    const acc = accuracy(run.results.filter((r) => r.ok).map((r) => ({ expected: r.expect?.[k], got: r.answers?.[k]?.decision })));
+    return `<tr><th>${esc(k)}</th><td>${acc.graded ? pct(acc.accuracy) : "—"}</td><td>${acc.correct}/${acc.graded}</td></tr>`;
+  });
+  return `<p class="muted small table-title">Độ chính xác theo từng câu hỏi (cột CSV cùng tên)</p><table class="confusion">
+    <thead><tr><th>Câu hỏi</th><th>Đúng</th><th>Số tin chấm</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
 function repeatView(run) {
@@ -447,6 +721,7 @@ function repeatView(run) {
     ${histo(histogram(run.results.filter((r) => r.ok).map((r) => r.ms)))}
     <p class="small">${Object.entries(st.counts).map(([k, v]) => `<span class="pill">${esc(k)}: ${v}</span>`).join(" ")}</p>
     <div class="row"><button class="ghost" data-export="json">Xuất JSON</button><button class="ghost" data-export="csv">Xuất CSV</button></div>
+    ${rawPicker(run, "repeat")}
   </div>`;
 }
 
@@ -462,23 +737,103 @@ function ready() {
 
 $("#runOne").addEventListener("click", async () => {
   const msg = $("#oneMsg").value.trim();
-  if (!msg || !ready()) return;
+  if (!msg) return ($("#oneBusy").textContent = "Gõ một tin nhắn trước đã.");
+  if (!ready()) return;
   $("#runOne").disabled = true;
   $("#oneBusy").textContent = "Đang gọi…";
   const r = await classifyOne(msg);
   $("#oneBusy").textContent = "";
   $("#runOne").disabled = false;
+  state.lastOne = { kind: "one", provider: provider(), model: model(), simulated: !!r.simulated, setup: structuredClone(state.setup), at: new Date().toISOString(), results: [r] };
   $("#oneOut").innerHTML = oneResult(r);
 });
+
+// ---- "So sánh 1 câu hỏi và tất cả": the owner's own measurement ------------------------------
+function compareView(run) {
+  const side = (k) => run.results.filter((r) => r.side === k);
+  const okOf = (k) => side(k).filter((r) => r.ok);
+  const med = (k, f) => latencyStats(okOf(k).map(f)).median;
+  const tok = (k) => okOf(k).at(-1)?.inputTokens ?? null;
+  const errs = (k) => side(k).length - okOf(k).length;
+  const diff = (a, b, unit) => (a == null || b == null ? "—" : `${b - a >= 0 ? "+" : ""}${Math.round(b - a)}${unit}${a ? ` (${b - a >= 0 ? "+" : ""}${(((b - a) / a) * 100).toFixed(0)}%)` : ""}`);
+  const one = run.firstName;
+  const lim = limits(run.longContext);
+  const row = (label, a, b, d) => `<tr><th>${label}</th><td>${a}</td><td>${b}</td><td>${d}</td></tr>`;
+  const tokCell = (t, cap) => (t == null ? "—" : `${t}<br><span class="muted small">${((t / cap) * 100).toFixed(1)}% của ${cap / 1000}k</span>`);
+  return `<div class="result ${run.simulated ? "sim" : ""}">
+    <div class="row between wrap"><span>${simTag(run)}</span><span class="muted small"><code>${esc(run.model)}</code> · ${run.rounds} lượt mỗi bên</span></div>
+    <p class="small"><strong>Số đo của bạn</strong>, trên máy này, lúc này — không phải số liệu của TypeSafe.
+      Tài liệu TypeSafe nói state được đọc một lần và các câu hỏi chạy song song, nên thêm câu hỏi “usually has little effect on response time”. Bảng dưới để bạn tự kiểm.
+      ${run.simulated ? "<strong>Đang mô phỏng: thời gian là số ngẫu nhiên, không nói gì về Jev.</strong>" : ""}
+      ${run.rounds === 1 ? "Một lượt dao động theo mạng; chọn 3 hoặc 5 lượt cho số chắc hơn." : ""}</p>
+    <div class="table-wrap"><table class="compare">
+      <thead><tr><th></th><th>Chỉ câu đầu<br><span class="muted small">“${esc(one)}”</span></th><th>Tất cả<br><span class="muted small">${run.count} câu hỏi</span></th><th>Chênh lệch</th></tr></thead>
+      <tbody>
+        ${row(`Tổng (trung vị)`, ms(med("one", (r) => r.ms)), ms(med("all", (r) => r.ms)), diff(med("one", (r) => r.ms), med("all", (r) => r.ms), " ms"))}
+        ${row(`Gọi API (trung vị)`, ms(med("one", (r) => r.upstreamMs)), ms(med("all", (r) => r.upstreamMs)), diff(med("one", (r) => r.upstreamMs), med("all", (r) => r.upstreamMs), " ms"))}
+        ${row("Token đầu vào", tokCell(tok("one"), lim.perQuestion), tokCell(tok("all"), lim.perRequest), diff(tok("one"), tok("all"), ""))}
+        ${row("Lỗi", errs("one"), errs("all"), "")}
+      </tbody></table></div>
+    <p class="muted small">Token của “chỉ câu đầu” so với giới hạn state + một câu hỏi; “tất cả” so với giới hạn mỗi lần gọi (${esc(lim.label)}).</p>
+    <div class="row"><button class="ghost" data-export="json">Xuất JSON</button></div>
+    ${rawPicker(run, "compare")}
+  </div>`;
+}
+
+$("#runCompare").addEventListener("click", async () => {
+  const msg = $("#oneMsg").value.trim();
+  if (!msg) return ($("#oneBusy").textContent = "Gõ một tin nhắn trước đã.");
+  if (!ready()) return;
+  const rounds = +$("#cmpRounds").value || 1;
+  const all = structuredClone(state.setup);
+  const first = { ...structuredClone(state.setup), questions: [structuredClone(state.setup.questions[0])] };
+  const buttons = [$("#runCompare"), $("#runOne")];
+  buttons.forEach((b) => (b.disabled = true));
+  const results = [];
+  // Alternate the order each round, so neither side always goes first (warm connection, caches).
+  for (let k = 0; k < rounds; k++) {
+    const order = k % 2 ? ["all", "one"] : ["one", "all"];
+    for (const side of order) {
+      $("#oneBusy").textContent = `Đang đo: lượt ${k + 1}/${rounds} · ${side === "one" ? "chỉ câu đầu" : "tất cả"}…`;
+      const r = await classifyOne(msg, side === "one" ? first : all);
+      results.push({ ...r, side, round: k + 1, label: `lượt ${k + 1} · ${side === "one" ? "chỉ câu đầu" : "tất cả"}` });
+    }
+  }
+  $("#oneBusy").textContent = "";
+  buttons.forEach((b) => (b.disabled = false));
+  updateCompareButton();
+  state.lastCompare = {
+    kind: "compare",
+    provider: provider(),
+    model: model(),
+    simulated: results.some((r) => r.simulated) || simulated(),
+    longContext: longCtx(),
+    rounds,
+    message: msg,
+    firstName: state.setup.questions[0].id,
+    count: state.setup.questions.length,
+    setup: all,
+    at: new Date().toISOString(),
+    results,
+  };
+  $("#oneOut").innerHTML = compareView(state.lastCompare);
+});
+// Comparing needs two questions or more.
+function updateCompareButton() {
+  const n = qs().length;
+  $("#runCompare").disabled = n < 2;
+  $("#runCompare").title = n < 2 ? "Cần ít nhất 2 câu hỏi để so sánh" : "";
+}
 
 let batchPool = null;
 $("#runBatch").addEventListener("click", async () => {
   if (!ready()) return;
-  const items = messagesFromLines($("#batchMsgs").value);
+  // A CSV with columns named after questions grades several questions; otherwise the lines.
+  const items = state.csvBatch ? state.csvBatch.items : messagesFromLines($("#batchMsgs").value);
   if (!items.length) return ($("#batchProgress").textContent = "Chưa có tin nào.");
-  const gradeBy = $("#gradeBy").value || state.setup.questions[0].id;
+  const gradeBy = gradeName();
   const parallel = +$("#parallel").value;
-  const meta = { provider: provider(), model: model(), simulated: simulated(), parallel, gradeBy, setup: structuredClone(state.setup), at: new Date().toISOString() };
+  const meta = { kind: "batch", provider: provider(), model: model(), simulated: simulated(), longContext: longCtx(), parallel, gradeBy, csv: state.csvBatch?.file || null, setup: structuredClone(state.setup), at: new Date().toISOString() };
   $("#runBatch").disabled = true;
   $("#stopBatch").hidden = false;
   const t0 = performance.now();
@@ -487,7 +842,9 @@ $("#runBatch").addEventListener("click", async () => {
     parallel,
     async (m) => {
       const r = await classifyOne(m.text);
-      return { ...r, expected: m.expected, got: r.ok ? r.answers?.[gradeBy]?.decision : null };
+      const expect = m.expect ? { ...m.expect } : m.expected ? { [gradeBy]: m.expected } : {};
+      const expected = expect[gradeBy] ?? "";
+      return { ...r, expected, expect, got: r.ok ? r.answers?.[gradeBy]?.decision : null };
     },
     (d, n) => ($("#batchProgress").textContent = `${d}/${n}`),
   );
@@ -505,8 +862,9 @@ let repPool = null;
 $("#runRepeat").addEventListener("click", async () => {
   const msg = $("#repMsg").value.trim();
   const n = Math.max(2, Math.min(200, +$("#repN").value || 10));
-  if (!msg || !ready()) return;
-  const gradeBy = $("#gradeBy").value || state.setup.questions[0].id;
+  if (!msg) return ($("#repProgress").textContent = "Gõ một tin nhắn trước đã.");
+  if (!ready()) return;
+  const gradeBy = gradeName();
   $("#runRepeat").disabled = true;
   $("#stopRepeat").hidden = false;
   repPool = pool(Array.from({ length: n }, () => msg), +$("#repParallel").value, (m) => classifyOne(m), (d) => ($("#repProgress").textContent = `${d}/${n}`));
@@ -514,9 +872,11 @@ $("#runRepeat").addEventListener("click", async () => {
   $("#runRepeat").disabled = false;
   $("#stopRepeat").hidden = true;
   state.lastRepeat = {
+    kind: "repeat",
     provider: provider(),
     model: model(),
     simulated: results.some((r) => r.simulated) || simulated(),
+    longContext: longCtx(),
     message: msg,
     gradeBy,
     setup: structuredClone(state.setup),
@@ -529,6 +889,7 @@ $("#runRepeat").addEventListener("click", async () => {
 $("#stopRepeat").addEventListener("click", () => repPool?.stop());
 
 // ---- export ---------------------------------------------------------------------------------
+// JSON exports carry every call's raw request and response (never a key: the server leaves it out).
 function download(name, text, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type }));
@@ -543,7 +904,7 @@ const csvCell = (v) => {
 function exportRun(run, kind) {
   const stamp = run.at.replace(/[:.]/g, "-");
   const tag = run.simulated ? "mo-phong" : "that";
-  if (kind === "json") return download(`jev-run-${tag}-${stamp}.json`, JSON.stringify(run, null, 2), "application/json");
+  if (kind === "json") return download(`jev-run-${run.kind || "run"}-${tag}-${stamp}.json`, JSON.stringify(run, null, 2), "application/json");
   const ids = run.setup.questions.map((q) => q.id);
   const head = ["#", "simulated", "message", "expected", ...ids.flatMap((id) => [`${id}`, `${id}_confidence`]), "total_ms", "api_ms", "input_tokens", "usd", "error"];
   const lines = run.results.map((r, i) => [
@@ -558,21 +919,47 @@ function exportRun(run, kind) {
     r.usd ?? "",
     r.error ?? "",
   ]);
-  download(`jev-run-${tag}-${stamp}.csv`, "﻿" + [head, ...lines].map((l) => l.map(csvCell).join(",")).join("\n"), "text/csv");
+  download(`jev-run-${run.kind || "run"}-${tag}-${stamp}.csv`, "﻿" + [head, ...lines].map((l) => l.map(csvCell).join(",")).join("\n"), "text/csv");
 }
-$("#batchOut").addEventListener("click", (e) => e.target.dataset.export && exportRun(state.lastBatch, e.target.dataset.export));
+$("#oneOut").addEventListener("click", (e) => {
+  if (!e.target.dataset.export) return;
+  exportRun($("#oneOut .compare") ? state.lastCompare : state.lastOne, e.target.dataset.export);
+});
+$("#batchOut").addEventListener("click", (e) => {
+  if (e.target.dataset.export) exportRun(state.lastBatch, e.target.dataset.export);
+  const raw = e.target.closest("[data-raw-of]");
+  if (raw) showRaw("batch", +raw.dataset.rawOf, true);
+});
 $("#repOut").addEventListener("click", (e) => e.target.dataset.export && exportRun(state.lastRepeat, e.target.dataset.export));
 
 // ---- batch input ----------------------------------------------------------------------------
 $("#loadSamples").addEventListener("click", () => {
+  dropCsv();
   $("#batchMsgs").value = state.samples.map((s) => (s.expected ? `${s.text}\t${s.expected}` : s.text)).join("\n");
 });
+function dropCsv(why) {
+  if (!state.csvBatch) return;
+  state.csvBatch = null;
+  $("#csvNote").textContent = why || "";
+  $("#csvNote").hidden = !why;
+}
+$("#batchMsgs").addEventListener("input", () => dropCsv("Đã sửa danh sách tay: chấm theo câu hỏi đang chọn ở “Chấm theo câu hỏi”, không theo các cột CSV nữa."));
 $("#csv").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  const rows = messagesFromCsv(await f.text());
-  $("#batchMsgs").value = rows.map((r) => (r.expected ? `${r.text}\t${r.expected}` : r.text)).join("\n");
-  $("#batchProgress").textContent = `Đã nạp ${rows.length} tin từ ${f.name}`;
+  const keys = qs().map((q) => q.id);
+  const rows = messagesFromCsv(await f.text(), keys);
+  const cols = [...new Set(rows.flatMap((r) => Object.keys(r.expect || {})))];
+  const g = gradeName();
+  $("#batchMsgs").value = rows.map((r) => {
+    const exp = r.expect?.[g] ?? r.expected;
+    return exp ? `${r.text}\t${exp}` : r.text;
+  }).join("\n");
+  state.csvBatch = cols.length ? { file: f.name, items: rows, cols } : null;
+  $("#csvNote").textContent = cols.length
+    ? `Đã nạp ${rows.length} tin từ ${f.name} · chấm ${cols.length} câu hỏi theo cột: ${cols.join(", ")}. Ô trên chỉ hiện đáp án của “${g}”.`
+    : `Đã nạp ${rows.length} tin từ ${f.name}.`;
+  $("#csvNote").hidden = false;
   e.target.value = "";
 });
 

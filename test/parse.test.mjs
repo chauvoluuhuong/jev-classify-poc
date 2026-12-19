@@ -37,7 +37,7 @@ test("pasted lines: tab or => splits off the expected answer; blank lines droppe
 test("setup checks: ids, options, levels", () => {
   assert.deepEqual(checkSetup(setup), []);
   assert.match(checkSetup({ questions: [] })[0], /ít nhất một/);
-  assert.ok(checkSetup({ questions: [{ id: "có dấu", type: "yesno" }] }).some((e) => /mã/.test(e)));
+  assert.ok(checkSetup({ questions: [{ id: "có dấu", type: "yesno" }] }).some((e) => /tên chỉ gồm/.test(e)));
   assert.ok(checkSetup({ questions: [{ id: "a", type: "choice", options: [] }] }).some((e) => /lựa chọn/.test(e)));
   assert.ok(checkSetup({ questions: [{ id: "a", type: "score", levels: Array(11).fill("x") }] }).some((e) => /1 đến 10/.test(e)));
   assert.ok(checkSetup({ questions: [{ id: "a", type: "yesno" }, { id: "a", type: "yesno" }] }).some((e) => /trùng/.test(e)));

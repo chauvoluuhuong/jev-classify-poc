@@ -50,6 +50,18 @@
           <div><textarea rows="2">Nhiều dòng</textarea></div>
           <span>Vùng chữ · khoá</span>
           <div><textarea rows="2" disabled>Bị khoá</textarea></div>
+          <span>Vùng chữ · JSON lỗi</span>
+          <div><textarea class="mono" rows="2" aria-invalid="true">{"a": 1,}</textarea></div>
+          <span>Hộp chọn · có chú thích</span>
+          <div class="row wrap">
+            <label class="check"><input type="checkbox" /> Ngữ cảnh dài (tới 262k token)</label>
+            <label class="check"><input type="checkbox" disabled /> Bị khoá: nhà cung cấp này không hỗ trợ</label>
+          </div>
+          <span>Mục mở / đóng</span>
+          <div>
+            <details class="raw"><summary>Dữ liệu thô <span class="muted small">· HTTP 200</span></summary><pre class="raw-pre">{"model":"jev-1.14.0","answers":{}}</pre></details>
+            <details class="raw" open><summary>Dữ liệu thô <span class="muted small">· đang mở</span></summary><pre class="raw-pre" tabindex="0">{"model":"jev-1.14.0","answers":{}}</pre></details>
+          </div>
         </div>
       </section>
     </main>

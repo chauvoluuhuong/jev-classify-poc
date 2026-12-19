@@ -50,12 +50,17 @@ Caveats, from Vercel's own pages (18 Dec 2026):
 
 ## What you set
 
-- **Context**: free text the model reads with every message: the shop, its services, the team and what each role does.
-- **Requirements**: one or more questions, all answered in one call:
-  - **Chọn một** (choice): an editable list of options, each with an optional description.
-  - **Có / không** (yes/no; the API calls it `noul`): optionally what "yes" and "no" mean.
-  - **Thang điểm** (score): 1 to 10 ordered levels; the answer is the expected level, counted from 0.
-- **Messages**: one message, a batch (one per line; an expected answer after a tab or ` => `), or a CSV file (first column the message, optional second column the expected answer; a header row such as `tin nhắn,kỳ vọng` is recognised).
+- **State** (what Jev reads once and answers every question against), two ways:
+  - **Đơn giản**: a free-text context; sent as `{"context": "…", "message": "<the message>"}`.
+  - **State tự do**: any JSON the API accepts — a string, an object with any keys, or an array. Write `{{message}}` wherever the message being classified goes; every call (batch and repeat too) replaces it, in every string including keys. Invalid JSON is shown inline with its line and column, and nothing is sent.
+- **Questions** ("+ Thêm câu hỏi", as many as you like), all answered in one call. Each has its own **name** (its key in `questions`, unique; letters without marks, digits, `_`, `-`), a **type**, the question in words (`instructions`), and the criteria for its type:
+  - **Chọn một** (`choice`): up to 255 options, each with an optional description.
+  - **Có / không** (`noul`): optionally what "true" and "false" mean.
+  - **Thang điểm** (`score`): 1 to 10 ordered level descriptions, numbered from 0; the answer is the expected level.
+  - Changing the type keeps the name and instructions and carries criteria across where they fit (options ↔ levels, yes/no texts ↔ two options); switching back restores exactly what was there. Duplicate, delete, move up and down.
+  - `box` (a box in an image) needs images and its own header, so the page leaves it out.
+- **Ngữ cảnh dài**: sends `TypeSafe-Danger-Zone-Long-Context: true`, which raises both limits to 262k tokens (TypeSafe's docs: Jev "still gets slower and may become less accurate as a request gets longer"). Off by default; offered only for TypeSafe's own endpoints, because the OpenRouter and Vercel docs say nothing about passing the header on.
+- **Messages**: one message, a batch (one per line; an expected answer after a tab or ` => `), or a CSV file (first column the message, optional second column the expected answer; a header row such as `tin nhắn,kỳ vọng` is recognised). A CSV whose header has columns named after questions (`message,route,spam`) grades each of those questions at once.
 - **Presets**: save the whole setup by name. Shipped presets live in `data/presets.json`; yours go to `data/my-presets.json` (gitignored).
 
 Shipped presets: **Phân loại tin khách** (spam / tiếp nhận trả lời / giao designer / giao dev / giao architect / cần chủ shop), **Có phải spam không**, and one that asks two questions in one call. All sample messages are made up for this POC.
@@ -72,22 +77,27 @@ Per call:
 | Tổng (total) | Measured in the browser: page → local server → API → back. |
 | Gọi API | Measured in the local server: the time waiting for the API, **including the network from this laptop**. |
 | Thời gian phía API | Shown only if the API sends a `Server-Timing` header. TypeSafe documents no server-side timing, so network and model time cannot be separated here. |
-| Token đầu vào | `usage.input_tokens` from the API. |
+| Token đầu vào | `usage.input_tokens` from the API, with its share of the limit in force (64k per call, or 262k with long context). |
 | Chi phí (cost) | The cost the provider reports when it sends one (OpenRouter `usage.cost`, Vercel `provider_metadata.gateway.cost`), labelled "nhà cung cấp báo". Otherwise input tokens × the price table in `lib/cost.mjs` (output tokens are free), labelled "ước tính". For an alias (`jev-latest`, `typesafe-ai/jev`) the price follows the model id the API says answered; if that is still an alias, no cost is shown. |
 
 Per batch: count, errors, accuracy against the expected answers (graded on the question you choose in "Chấm theo"), a confusion table (rows: expected, columns: model), latency min / median / p95 / max for both "Tổng" and "Gọi API", a histogram, messages per second (successful calls ÷ wall time; raise "Gọi song song" to test throughput), total input tokens and cost. Labels are compared without case or Vietnamese marks.
 
 **Chạy lại N lần** sends one message N times: how often the most common answer came back, how many different answers appeared, and the latency spread.
 
-Every run can be exported as JSON (setup, settings, every result) or CSV.
+**Dữ liệu thô**, under every call (and per call in a batch, a repeat or a comparison: pick the call number, or click a row's number): the exact request body sent and the exact response body received, the HTTP status, and the response headers. Never shown: the `Authorization` header and any response header named like a credential (cookies, tokens, keys); the key itself is cut out of anything that would echo it. In simulated mode it shows the request that would be sent and a made-up response in TypeSafe's shape, marked as such. "Chép" copies the original text; "Xuống dòng cho dễ đọc" only re-formats what is shown.
 
-## API facts used (checked against TypeSafe's docs on 18 Dec 2026)
+**So sánh 1 câu hỏi và tất cả** sends the same message once with only the first question and once with all of them (1, 3 or 5 rounds, alternating which goes first) and puts latency and input tokens side by side. TypeSafe's docs say the state is read once and the questions run in parallel, so more questions "usually" add little time; this is the owner's own measurement of that, from this laptop, not a TypeSafe figure.
+
+Every run can be exported as JSON (setup, settings, every result with its raw request and response) or CSV.
+
+## API facts used (checked against TypeSafe's docs on 18 and 19 Dec 2026)
 
 - `POST https://api.typesafe.ai/v1/systemone`, `Authorization: Bearer <key>` — <https://docs.typesafe.ai/api/system-one>
 - Body: `model`, `state` (here `{context, message}`), `questions` keyed by your ids; types `choice` (criteria: option → description), `noul`, `score` (criteria: 1–10 levels). Response: `model`, `answers`, `usage.input_tokens` / `output_tokens`.
 - Models: `jev-latest` (= `jev-1.14.0` at the time of writing), `jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0` — <https://docs.typesafe.ai/models>
 - Price: $0.042 per million input tokens; output free. `jev-1.16.0` has an introductory $0.021 until 31 Dec 2026 (UTC). The US-only endpoint `api.us.typesafe.ai` costs 1.1×.
-- Context: 64k tokens per request, 32k per question.
+- Context: 64k tokens per request (state + every question), 32k per question (state + one question); with `TypeSafe-Danger-Zone-Long-Context: true`, 262k for both. Over the limit: `400 max_tokens_exceeded`. A rejected question: `422` with `detail: [{loc, msg, type, …}]`, shown per question.
+- `state` may be a string, an object with any keys, or an array. Question fields: `type`, `instructions`, `criteria`; no cap on the number of questions beyond the context limits.
 - OpenRouter: `POST https://openrouter.ai/api/v1/decisions`, models `typesafe/jev-1.13`, `typesafe/jev-1.14` — <https://openrouter.ai/docs/guides/features/decisions>
 - Vercel AI Gateway: `POST https://ai-gateway.vercel.sh/typesafe/v1/systemone` (TypeSafe shapes), `Authorization: Bearer $AI_GATEWAY_API_KEY`; cost and `generationId` in `provider_metadata.gateway` — <https://vercel.com/docs/ai-gateway/sdks-and-apis/typesafe>, <https://vercel.com/ai-gateway/models/typesafe-ai/jev>
 
@@ -103,7 +113,7 @@ Not found in the docs: a $5-a-month figure for Vercel's free credit (and Jev is 
 
 ## Controls
 
-`/controls.html` shows every control the page uses (buttons, text, password and number fields, selects, checkboxes, radios, text areas), each also disabled, with the page's own stylesheet. The page draws all of them itself, in light and dark (it follows the system setting). Look at that page in both modes after changing the styles.
+`/controls.html` shows every control the page uses (buttons, text, password and number fields, selects, checkboxes, radios, text areas, the open/close raw-data block), each also disabled, with the page's own stylesheet. The page draws all of them itself, in light and dark (it follows the system setting). Look at that page in both modes after changing the styles.
 
 ## Tests
 
@@ -111,7 +121,7 @@ Not found in the docs: a $5-a-month figure for Vercel's free credit (and Jev is 
 npm test
 ```
 
-Covers the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing and writing, the version check between page and server (including a page served by an older server), that a key or preset save reports success only when the server confirms it, the key endpoints (saved with mode 0600, never sent back, refused from other origins), and the proxy for all three providers (the key goes only to that provider's host and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
+Covers requests with many questions of mixed types (one call, documented fields only), question names, type changes, duplicate and move, free state with `{{message}}` (also through the server, and refused when invalid), the long-context header (sent only to TypeSafe, refused for gateways), raw data (exact bodies, no key, no `Authorization`, credential-like headers dropped, simulated responses marked), 422 details per question, CSV columns per question, the numbers (percentiles, histogram, accuracy, confusion table, stability, cost), parsing (CSV, pasted lines, request and answer shapes), presets (load, save, replace, delete), `.env` parsing and writing, the version check between page and server (including a page served by an older server), that a key or preset save reports success only when the server confirms it, the key endpoints (saved with mode 0600, never sent back, refused from other origins), and the proxy for all three providers (the key goes only to that provider's host and never comes back, errors are scrubbed, other sites are refused, no key means no outbound call).
 
 ## License
 

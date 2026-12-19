@@ -25,7 +25,7 @@
       // Runs on its own, before the app and without any other file, so it still works when this page
       // is served by an older server that lacks the app's newer files or routes.
       (async () => {
-        const NEEDS_API = 3;
+        const NEEDS_API = 4;
         const page = document.querySelector('meta[name="jev-build"]').content;
         let st = null;
         try {
@@ -67,24 +67,54 @@
           <button id="deletePreset" class="ghost danger" hidden>Xoá preset</button>
         </div>
 
-        <label for="context" class="field-label">Context <span class="muted">(bối cảnh mô hình được đọc kèm mỗi tin: cửa hàng, dịch vụ, đội ngũ và vai trò)</span></label>
-        <textarea id="context" rows="9" spellcheck="false"></textarea>
+        <fieldset class="bare state-mode">
+          <legend class="field-label">State gửi đi <span class="muted">(thứ Jev đọc một lần rồi trả lời mọi câu hỏi dựa trên nó)</span></legend>
+          <div class="row wrap">
+            <label class="check"><input type="radio" name="stateMode" value="simple" checked /> Đơn giản: context + tin nhắn</label>
+            <label class="check"><input type="radio" name="stateMode" value="free" /> State tự do (JSON)</label>
+          </div>
+        </fieldset>
+
+        <div id="simpleState">
+          <label for="context" class="field-label">Context <span class="muted">(bối cảnh đọc kèm mỗi tin: cửa hàng, dịch vụ, đội ngũ và vai trò)</span></label>
+          <textarea id="context" rows="9" spellcheck="false"></textarea>
+          <p class="muted small">Gửi đi thành <code>{"context": "…", "message": "&lt;tin nhắn&gt;"}</code>.</p>
+        </div>
+
+        <div id="freeState" hidden>
+          <label for="stateText" class="field-label">State (JSON)</label>
+          <p class="muted small">
+            API nhận state là một chuỗi, một object với khoá bất kỳ, hoặc một mảng. Viết <code>{{message}}</code> ở chỗ tin nhắn cần phân loại:
+            mỗi lần gọi (cả khi chạy lô hay chạy lại) nó được thay bằng đúng tin đó, ở mọi chuỗi trong JSON, kể cả tên khoá.
+          </p>
+          <textarea id="stateText" class="mono" rows="10" spellcheck="false" aria-describedby="stateErr stateWarn"></textarea>
+          <p id="stateErr" class="error small" role="alert" hidden></p>
+          <p id="stateWarn" class="warn-msg small" hidden>Chưa có <code>{{message}}</code>: mọi lần gọi sẽ gửi cùng một state, tin nhắn bạn gõ không được dùng.</p>
+          <div class="row wrap"><button id="stateFromSimple" class="ghost small" type="button">Lấy lại từ dạng đơn giản</button></div>
+        </div>
 
         <div class="row between wrap">
-          <h3>Yêu cầu phân loại</h3>
-          <div class="row wrap">
-            <button class="ghost" data-add="choice">+ Chọn một</button>
-            <button class="ghost" data-add="yesno">+ Có / không</button>
-            <button class="ghost" data-add="score">+ Thang điểm</button>
-          </div>
+          <h3>Câu hỏi <span id="qCount" class="muted small"></span></h3>
+          <button id="addQuestion" class="ghost" type="button">+ Thêm câu hỏi</button>
         </div>
-        <p class="muted small">Mỗi yêu cầu là một câu hỏi trong cùng một lần gọi. Nhiều câu hỏi không tốn thêm lần gọi, chỉ thêm token.</p>
+        <p class="muted small">
+          Mọi câu hỏi đi trong cùng một lần gọi; mỗi câu có tên riêng (khoá trong <code>questions</code>) và kiểu riêng. Thêm câu hỏi không thêm lần gọi, chỉ thêm token.
+          Kiểu <code>box</code> (khoanh vùng trong ảnh) cần gửi ảnh kèm header riêng nên trang này không có.
+        </p>
         <div id="questions"></div>
         <p id="setupErrors" class="error small" role="alert"></p>
       </section>
 
       <section class="panel run" aria-labelledby="runTitle">
         <h2 id="runTitle" class="sr-only">Chạy thử</h2>
+        <div class="call-opts">
+          <label class="check"><input type="checkbox" id="longCtx" aria-describedby="longCtxNote" /> Ngữ cảnh dài (tới 262k token)</label>
+          <p id="longCtxNote" class="muted small">
+            Gửi kèm header <code>TypeSafe-Danger-Zone-Long-Context: true</code>. Tài liệu TypeSafe lưu ý: “Jev still gets slower and may become less accurate as a request gets longer.”
+            Giới hạn đang áp dụng: <strong id="limitNow"></strong>.
+          </p>
+          <p id="longCtxWhy" class="warn-msg small" hidden></p>
+        </div>
         <div class="tabs" role="tablist">
           <button role="tab" data-tab="one" aria-selected="true">Một tin</button>
           <button role="tab" data-tab="batch" aria-selected="false">Nhiều tin</button>
@@ -94,7 +124,13 @@
         <div data-pane="one">
           <label for="oneMsg" class="field-label">Tin nhắn của khách</label>
           <textarea id="oneMsg" rows="3" placeholder="vd: keu designer lam mockup gui pdf"></textarea>
-          <div class="row"><button id="runOne" class="primary">Phân loại</button><span id="oneBusy" class="muted small"></span></div>
+          <div class="row wrap">
+            <button id="runOne" class="primary">Phân loại</button>
+            <button id="runCompare" class="ghost" aria-describedby="cmpWhy">So sánh 1 câu hỏi và tất cả</button>
+            <label>Số lượt <select id="cmpRounds"><option>1</option><option>3</option><option>5</option></select></label>
+            <span id="oneBusy" class="muted small" role="status"></span>
+          </div>
+          <p id="cmpWhy" class="muted small">So sánh: gửi cùng tin một lần chỉ với câu hỏi đầu tiên và một lần với tất cả, rồi đặt thời gian và token cạnh nhau (nhiều lượt thì đổi thứ tự xen kẽ).</p>
           <div id="oneOut"></div>
         </div>
 
@@ -104,9 +140,11 @@
           <div class="row wrap">
             <button id="loadSamples" class="ghost">Nạp mẫu của preset</button>
             <label class="ghost file">Tải CSV… <input id="csv" type="file" accept=".csv,text/csv" hidden /></label>
-            <label>Chấm theo <select id="gradeBy"></select></label>
+            <label>Chấm theo câu hỏi <select id="gradeBy"></select></label>
             <label>Gọi song song <select id="parallel"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
           </div>
+          <p class="muted small">Chấm nhiều câu hỏi một lúc: tải CSV có cột <code>message</code> và các cột đặt đúng tên câu hỏi (vd <code>route</code>, <code>spam</code>); mỗi cột là đáp án mong đợi của câu hỏi đó.</p>
+          <p id="csvNote" class="ok-msg small" role="status" hidden></p>
           <div class="row">
             <button id="runBatch" class="primary">Chạy cả lô</button>
             <button id="stopBatch" class="ghost" hidden>Dừng</button>
