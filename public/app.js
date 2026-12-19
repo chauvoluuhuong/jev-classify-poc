@@ -2,7 +2,8 @@
 // No API key ever reaches this page.
 import { batchSummary, latencyStats, histogram, stability, sameLabel, accuracy } from "/lib/stats.mjs";
 import { formatUsd } from "/lib/cost.mjs";
-import { setupProblems, messagesFromCsv, messagesFromLines, parseFreeState, simpleAsFree, MAX_CHOICES, MAX_LEVELS } from "/lib/parse.mjs";
+import { setupProblems, messagesFromCsv, messagesFromLines, parseFreeState, simpleAsFree, MAX_CHOICES, MAX_LEVELS, IMAGE_TOKEN } from "/lib/parse.mjs";
+import { imageInfo, imageProblem, newPlaceholder, IMAGE_TOKEN_NOTE, IMAGE_LIMITS, kb, expandBody, boxSupported } from "/lib/media.mjs";
 import { makeWrite, serverState } from "/lib/client.mjs";
 import { TYPE_LABELS, newQuestion, convertQuestion, duplicateQuestion, move } from "/lib/questions.mjs";
 import { limits } from "/lib/limits.mjs";
@@ -24,6 +25,9 @@ const state = {
   gradeQ: null,
   // Messages loaded from a CSV whose columns are named after questions (several graded at once).
   csvBatch: null,
+  // Images added on the page: kept in this tab only (never saved). {ph, name, size, format, width,
+  // height, b64, url, attach}. `attach`: sent with the message ("kèm tin nhắn").
+  images: [],
 };
 // What each question had under its other types, so switching type and back restores it.
 const kept = new WeakMap();
@@ -39,7 +43,7 @@ const write = makeWrite();
 
 // Which page this is, and whether the server running is the same version.
 const PAGE_BUILD = document.querySelector('meta[name="jev-build"]')?.content || "";
-const PAGE_API = 4;
+const PAGE_API = 5;
 function showServerState() {
   const st = state.status;
   const s = serverState(st, PAGE_BUILD, PAGE_API);
@@ -60,16 +64,32 @@ const model = () => $("#model").value;
 const simulated = () => !state.status?.providers?.[provider()]?.hasKey;
 const longCtx = () => $("#longCtx").checked && !$("#longCtx").disabled;
 
+// The images a request uses: the ones sent with the message (a batch row's own image replaces the
+// ticked ones) and any whose placeholder is written in the state or a question.
+function requestMedia(setup = state.setup, rowImage = null) {
+  const free = setup.stateMode === "free";
+  const text = JSON.stringify([free ? setup.stateText : "", setup.questions]);
+  const withMsg = rowImage ? [rowImage] : state.images.filter((i) => i.attach);
+  // Free state uses the message's image only where it says {{image}}.
+  const attached = !free || text.includes(IMAGE_TOKEN) ? withMsg.map((i) => i.ph) : [];
+  const used = state.images.filter((i) => attached.includes(i.ph) || text.includes(i.ph));
+  return { attached, used, images: Object.fromEntries(used.map((i) => [i.ph, { name: i.name, format: i.format, data_base64: i.b64 }])) };
+}
+
 // One call, timed here (the "Tổng" number). `setup` defaults to the one being edited.
-async function classifyOne(message, setup = state.setup) {
+async function classifyOne(message, setup = state.setup, opts = {}) {
   const t0 = performance.now();
+  const media = requestMedia(setup, opts.image);
   let r;
   try {
-    r = await api("/api/classify", { method: "POST", body: JSON.stringify({ provider: provider(), model: model(), longContext: longCtx(), setup, message }) });
+    r = await api("/api/classify", {
+      method: "POST",
+      body: JSON.stringify({ provider: provider(), model: model(), longContext: longCtx(), setup, message, images: media.images, attached: media.attached }),
+    });
   } catch (e) {
     r = { ok: false, error: e.message };
   }
-  return { ...r, ms: performance.now() - t0, message, longContext: longCtx() };
+  return { ...r, ms: performance.now() - t0, message, longContext: longCtx(), image: opts.image?.name ?? null };
 }
 
 // A pool of `n` workers over `items`; `stop()` ends it after the calls in flight.
@@ -221,6 +241,8 @@ function showKey() {
   $("#longCtxWhy").hidden = !!p.longContext;
   $("#longCtxWhy").textContent = p.longContext ? "" : `Không bật được qua ${p.label}: ${p.longContextWhy || "chưa rõ gateway có chuyển header này."}`;
   showLimit();
+  showImageLock();
+  checkErrors();
 }
 function showLimit() {
   $("#limitNow").textContent = limits(longCtx()).label;
@@ -254,7 +276,7 @@ function usePreset(i) {
 }
 
 // ---- the question editor --------------------------------------------------------------------
-const TYPE_NAME = { choice: "Chọn một", yesno: "Có / không", score: "Thang điểm" };
+const TYPE_NAME = { choice: "Chọn một", yesno: "Có / không", score: "Thang điểm", box: "Khung trong ảnh" };
 const qs = () => state.setup.questions;
 const names = (except) => qs().filter((q) => q !== except).map((q) => q.id);
 const typeSelect = (q, qi) =>
@@ -263,6 +285,9 @@ const typeSelect = (q, qi) =>
     .join("")}</select>`;
 
 function criteriaEditor(q, qi) {
+  if (q.type === "box")
+    return `<p class="muted small">Không có tiêu chí: câu trả lời luôn là một khung (top, bottom, left, right, từ 0 đến 1 theo chiều cao và chiều rộng ảnh) kèm độ tin cậy, có thể không có.
+      API không có câu trả lời “không thấy”: muốn biết có hay không, thêm một câu Có / không. Cần Jev 1.14 trở lên và một ảnh trong yêu cầu.</p>`;
   if (q.type === "choice") {
     const n = q.options.length;
     return `<div class="crit-head"><span class="field-label">Lựa chọn <span class="muted">(${n}/${MAX_CHOICES}; tên là thứ API trả về, mô tả không bắt buộc)</span></span></div>
@@ -323,7 +348,9 @@ function renderQuestions() {
 function checkErrors() {
   state.setup.context = $("#context").value;
   state.setup.stateText = $("#stateText").value;
-  const probs = setupProblems(state.setup);
+  const probs = [...setupProblems(state.setup), ...pageProblems()];
+  showBoxOption();
+  updateImageUse();
   document.querySelectorAll("[data-qerr]").forEach((el) => {
     const mine = probs.filter((p) => p.q === +el.dataset.qerr).map((p) => p.msg.replace(/^[^:]*: /, ""));
     el.textContent = mine.join(" · ");
@@ -340,6 +367,43 @@ function checkErrors() {
   $("#stateWarn").hidden = !(free && parsed.ok && !parsed.hasPlaceholder);
   setupNote(probs.length ? `Chưa gửi được: ${probs.map((p) => p.msg).join(" · ")}` : "", true);
   return probs.map((p) => p.msg);
+}
+
+// ---- images and box: what the chosen provider and model allow ----------------------------------
+const pInfo = () => state.status?.providers?.[provider()] || {};
+const imagesBlocked = () => (!state.status || pInfo().images ? "" : `${pInfo().label}: ${pInfo().imagesWhy || "không gửi ảnh qua đây được."}`);
+const requestHasImage = () => requestMedia().used.length > 0;
+// Why a box question cannot be asked now, or "".
+function boxWhy() {
+  if (!state.status) return "";
+  if (imagesBlocked()) return imagesBlocked();
+  if (!boxSupported(model())) return `${model()} không có box (cần Jev 1.14 trở lên: jev-latest, jev-1.14.0 hoặc jev-1.16.0).`;
+  if (!requestHasImage()) return "chưa có ảnh trong yêu cầu: thêm ảnh ở mục Ảnh và đánh dấu “Kèm tin nhắn” (hoặc chèn mã ảnh vào state).";
+  return "";
+}
+// Problems the server's setup check cannot see: they depend on the images and the model chosen here.
+function pageProblems() {
+  const out = [];
+  const why = boxWhy();
+  qs().forEach((q, i) => q.type === "box" && why && out.push({ q: i, msg: `${q.id || `Câu hỏi ${i + 1}`}: box chưa hỏi được — ${why}` }));
+  // Said once: a box question already carries the same reason.
+  if (imagesBlocked() && requestHasImage() && !qs().some((q) => q.type === "box")) out.push({ q: null, msg: `Ảnh: ${imagesBlocked()}` });
+  const free = state.setup.stateMode === "free";
+  if (free && String(state.setup.stateText).includes(IMAGE_TOKEN) && !state.images.some((i) => i.attach) && !state.csvBatch?.hasImages)
+    out.push({ q: "state", msg: `State tự do: có ${IMAGE_TOKEN} nhưng chưa có ảnh nào đánh dấu “Kèm tin nhắn”.` });
+  return out;
+}
+// The box choice in every type selector: locked, with the reason under the heading, when it cannot be asked.
+function showBoxOption() {
+  const why = boxWhy();
+  document.querySelectorAll("[data-type]").forEach((sel) => {
+    const o = sel.querySelector('option[value="box"]');
+    if (!o) return;
+    o.disabled = !!why && sel.value !== "box";
+    o.textContent = TYPE_LABELS.box + (why && sel.value !== "box" ? " — chưa chọn được" : "");
+  });
+  $("#boxWhy").textContent = why ? `Kiểu “Khung trong ảnh” chưa chọn được: ${why}` : "";
+  $("#boxWhy").hidden = !why;
 }
 
 // "Chấm theo câu hỏi": keeps the same question across renames, moves and type changes.
@@ -440,6 +504,7 @@ function setStateMode(mode, fromUser = true) {
   $("#freeState").hidden = !free;
   // First switch: start from what the simple form would send.
   if (free && fromUser && !$("#stateText").value.trim()) $("#stateText").value = simpleAsFree({ context: $("#context").value });
+  renderImages();
   checkErrors();
 }
 document.querySelectorAll('[name="stateMode"]').forEach((r) => r.addEventListener("change", () => setStateMode(r.value)));
@@ -489,7 +554,33 @@ function tokenHint(r, per = "perRequest") {
   const cap = lim[per];
   const share = r.inputTokens / cap;
   const what = per === "perRequest" ? "mỗi lần gọi" : "state + một câu hỏi";
-  return `${(share * 100).toFixed(share < 0.01 ? 2 : 1)}% của ${cap / 1000}k (${what})${share > 1 ? " — VƯỢT" : ""}${r.simulated ? " · token ước" : ""}`;
+  const nImg = r.raw?.imagesSent?.length || 0;
+  const img = nImg ? (r.simulated ? ` · gồm ${nImg} ảnh, tính bừa 300 token/ảnh` : ` · gồm ${nImg} ảnh (API báo; TypeSafe chưa công bố cách tính token ảnh)`) : "";
+  return `${(share * 100).toFixed(share < 0.01 ? 2 : 1)}% của ${cap / 1000}k (${what})${share > 1 ? " — VƯỢT" : ""}${r.simulated ? " · token ước" : ""}${img}`;
+}
+
+// A box answer: the image with the box drawn over it, and the four numbers.
+function boxAnswer(id, a, r) {
+  const sim = !!r?.simulated;
+  const sent = r?.raw?.imagesSent || [];
+  const img = state.images.find((i) => i.ph === sent[0]);
+  const b = a.box;
+  const n = (v) => v.toFixed(3);
+  const pic = !b
+    ? ""
+    : img
+      ? `<div class="box-view"><img src="${img.url}" alt="Ảnh ${esc(img.name)}, khung trả về cho ${esc(id)}" />
+        <div class="box-frame${sim ? " sim" : ""}${b.top < 0.06 ? " inside" : ""}" style="top:${b.top * 100}%;left:${b.left * 100}%;width:${Math.max(0, (b.right - b.left) * 100)}%;height:${Math.max(0, (b.bottom - b.top) * 100)}%">
+        <span class="box-tag">${esc(id)}${sim ? " · KHUNG GIẢ" : ""}</span></div></div>`
+      : `<p class="muted small">Ảnh của lần gọi này đã bị bỏ khỏi trang nên không vẽ lại được khung.</p>`;
+  return `<div class="answer">
+    <div class="row between"><h4>${esc(id)}</h4><span class="muted small">Khung trong ảnh</span></div>
+    ${sim ? `<p class="sim-note small"><strong>Khung giả:</strong> mô phỏng vẽ ngẫu nhiên, không phải Jev trả lời.</p>` : ""}
+    ${pic}
+    ${b ? `<p class="small box-nums">top ${n(b.top)} · bottom ${n(b.bottom)} <span class="muted">(phần của chiều cao)</span> · left ${n(b.left)} · right ${n(b.right)} <span class="muted">(phần của chiều rộng)</span></p>` : ""}
+    <div class="muted small">Độ tin cậy ${a.confidence == null ? "không có (API trả null)" : pct(a.confidence)}</div>
+    ${sent.length > 1 ? `<p class="muted small">Yêu cầu có ${sent.length} ảnh; khung vẽ trên ảnh đầu tiên (${esc(img?.name || "?")}). API không nói khung thuộc ảnh nào.</p>` : ""}
+  </div>`;
 }
 
 // The API's own complaints (422), one line per field, under the question they are about.
@@ -500,9 +591,10 @@ function fieldErrors(fe) {
     .join("")}</div>`;
 }
 
-function answersView(answers) {
+function answersView(answers, r) {
   return Object.entries(answers || {})
     .map(([id, a]) => {
+      if (a.type === "box" && !a.error) return boxAnswer(id, a, r);
       if (a.error) return `<div class="answer"><h4>${esc(id)}</h4><p class="error">${esc(a.error)}</p></div>`;
       const conf = a.confidence == null ? "—" : pct(a.confidence) + (a.confidenceDerived ? "*" : "");
       const val = a.type === "score" ? `${Number(a.value).toFixed(2)} → mức ${a.decision}` : esc(a.decision);
@@ -532,7 +624,7 @@ function oneResult(r) {
       ${metric("Token đầu vào", r.inputTokens ?? "—", tokenHint(r))}
       ${metric("Chi phí", r.simulated ? "—" : formatUsd(r.usd), costHint(r))}
     </div>
-    ${answersView(r.answers)}
+    ${answersView(r.answers, r)}
     ${rawBlock(r)}
     <div class="row"><button class="ghost" data-export="json">Xuất JSON</button></div></div>`;
 }
@@ -558,7 +650,7 @@ function rawBlock(r, open = false) {
     return `<details class="raw"><summary>Dữ liệu thô</summary><p class="muted small">Không có lần gọi nào ra ngoài cho kết quả này (bị chặn trước khi gửi).</p></details>`;
   const req = raw.request;
   const res = raw.response;
-  rawTexts.set(id, { req: req?.body ?? "", res: res?.body ?? "", reqHeaders: headerLines(req?.headers), resHeaders: headerLines(res?.headers) });
+  rawTexts.set(id, { req: req?.body ?? "", res: res?.body ?? "", markers: req?.markers || {} });
   const status = res ? `HTTP ${res.status}${res.statusText ? " " + esc(res.statusText) : ""}` : "không có câu trả lời";
   return `<details class="raw" data-raw-id="${id}" ${open ? "open" : ""}>
     <summary>Dữ liệu thô <span class="muted small">· ${status}${raw.simulated ? " · MÔ PHỎNG" : ""}</span></summary>
@@ -568,7 +660,8 @@ function rawBlock(r, open = false) {
     <p class="small mono raw-url">${esc(req.method)} ${esc(req.url || "(chưa có địa chỉ)")}</p>
     <pre class="raw-pre small" aria-label="Header của yêu cầu">${esc(headerLines(req.headers))}</pre>
     <p class="muted small">Header <code>Authorization</code> có gửi nhưng không hiện ở đây: nó chứa khoá.</p>
-    <div class="row between"><span class="small">Thân yêu cầu · ${bytes(req.body)} byte</span><span class="row"><button type="button" class="ghost small" data-copy="${id}:req">Chép yêu cầu</button><span class="muted small" data-copied="${id}:req" role="status"></span></span></div>
+    ${req.imagesShortened ? `<p class="warn-msg small">Đã rút gọn: dữ liệu base64 của mỗi ảnh hiện thành <code>&lt;base64 · ảnh 1 · tên tệp · cỡ&gt;</code> cho dễ đọc; bản gửi đi có đủ (${(req.bytes ?? 0).toLocaleString("vi")} byte). Chép hay xuất bản đầy đủ: bật “Kèm ảnh khi chép / xuất” ở mục Ảnh.</p>` : ""}
+    <div class="row between"><span class="small">Thân yêu cầu · ${(req.bytes ?? bytes(req.body)).toLocaleString("vi")} byte${req.imagesShortened ? " khi gửi" : ""}</span><span class="row"><button type="button" class="ghost small" data-copy="${id}:req">Chép yêu cầu</button><span class="muted small" data-copied="${id}:req" role="status"></span></span></div>
     <pre class="raw-pre" data-body="req" tabindex="0" aria-label="Thân yêu cầu">${esc(req.body)}</pre>
     <h5>Câu trả lời nhận về</h5>
     ${
@@ -589,13 +682,10 @@ document.addEventListener("change", (e) => {
   const t = rawTexts.get(box.dataset.rawId);
   for (const pre of box.querySelectorAll("[data-body]")) pre.textContent = e.target.checked ? pretty(t[pre.dataset.body]) : t[pre.dataset.body];
 });
-document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-copy]");
-  if (!b) return;
-  const [id, part] = b.dataset.copy.split(":");
-  const out = document.querySelector(`[data-copied="${b.dataset.copy}"]`);
-  const text = rawTexts.get(id)[part];
-  // The clipboard API needs a permission some windows refuse; the older copy command does not.
+const imagesByPh = () => Object.fromEntries(state.images.map((i) => [i.ph, { data_base64: i.b64 }]));
+const withImages = () => $("#withImages").checked;
+// The clipboard API needs a permission some windows refuse; the older copy command does not.
+async function copyText(text, b) {
   const legacy = () => {
     const ta = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
     ta.style.cssText = "position:fixed;left:-9999px;top:0";
@@ -606,19 +696,37 @@ document.addEventListener("click", async (e) => {
     b.focus();
     return ok;
   };
-  let ok = false;
   try {
     await navigator.clipboard.writeText(text);
-    ok = true;
+    return true;
   } catch {
-    ok = legacy();
+    return legacy();
   }
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-copy]");
+  if (!b) return;
+  const [id, part] = b.dataset.copy.split(":");
+  const out = document.querySelector(`[data-copied="${b.dataset.copy}"]`);
+  const t = rawTexts.get(id);
+  const short = Object.keys(t.markers).length > 0 && t[part].includes("<base64 · ");
+  const full = short && withImages() ? expandBody(t[part], t.markers, imagesByPh()) : t[part];
+  const ok = await copyText(full, b);
   if (!ok) {
     // Last resort: select the text so ⌘C / Ctrl+C copies it.
     const pre = b.closest(".raw").querySelector(`[data-body="${part}"]`);
     getSelection().selectAllChildren(pre);
   }
-  out.textContent = ok ? "Đã chép." : "Trình duyệt không cho chép; đã chọn sẵn, nhấn ⌘C.";
+  const missing = short && withImages() && full.includes("<base64 · ");
+  out.textContent = !ok
+    ? short && withImages()
+      ? "Trình duyệt không cho chép; đã chọn sẵn bản trên màn hình (ảnh rút gọn), nhấn ⌘C. Bản kèm ảnh đầy đủ: Xuất JSON."
+      : "Trình duyệt không cho chép; đã chọn sẵn, nhấn ⌘C."
+    : !short
+      ? "Đã chép."
+      : withImages()
+        ? missing ? "Đã chép; ảnh nào đã bị bỏ khỏi trang thì vẫn rút gọn." : "Đã chép, kèm ảnh đầy đủ."
+        : "Đã chép (ảnh rút gọn).";
   setTimeout(() => (out.textContent = ""), 3000);
 });
 
@@ -669,7 +777,7 @@ function batchView(run) {
     .map((r, i) => {
       const a = r.ok ? r.answers?.[run.gradeBy] : null;
       const ok = r.expected ? (a && sameLabel(r.expected, a.decision) ? "✓" : "✗") : "";
-      return `<tr class="${ok === "✗" || !r.ok ? "bad" : ""}"><td><button type="button" class="ghost small" data-raw-of="${i}" aria-label="Dữ liệu thô của lần gọi ${i + 1}" title="Xem dữ liệu thô">${i + 1}</button></td><td>${esc(r.message)}</td><td>${esc(r.expected)}</td>
+      return `<tr class="${ok === "✗" || !r.ok ? "bad" : ""}"><td><button type="button" class="ghost small" data-raw-of="${i}" aria-label="Dữ liệu thô của lần gọi ${i + 1}" title="Xem dữ liệu thô">${i + 1}</button></td><td>${esc(r.message)}${r.image ? `<br><span class="muted small">ảnh: ${esc(r.image)}</span>` : ""}</td><td>${esc(r.expected)}</td>
         <td>${r.ok ? esc(a?.decision) : `<span class="error">${esc(r.error)}</span>`}</td><td>${a?.confidence == null ? "—" : pct(a.confidence)}</td>
         <td>${ms(r.ms)}</td><td>${ms(r.upstreamMs)}</td><td>${r.inputTokens ?? "—"}</td><td>${ok}</td></tr>`;
     })
@@ -841,7 +949,9 @@ $("#runBatch").addEventListener("click", async () => {
     items,
     parallel,
     async (m) => {
-      const r = await classifyOne(m.text);
+      // A CSV row may name its own image (column "image"): one added on the page, by file name.
+      const img = m.image ? state.images.find((i) => i.name === m.image) : null;
+      const r = m.image && !img ? { ok: false, error: `Ảnh “${m.image}” chưa được thêm ở mục Ảnh.`, message: m.text, ms: 0, image: m.image } : await classifyOne(m.text, state.setup, { image: img });
       const expect = m.expect ? { ...m.expect } : m.expected ? { [gradeBy]: m.expected } : {};
       const expected = expect[gradeBy] ?? "";
       return { ...r, expected, expect, got: r.ok ? r.answers?.[gradeBy]?.decision : null };
@@ -901,16 +1011,43 @@ const csvCell = (v) => {
   const s = String(v ?? "");
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
+// The run as exported. Images: their names and sizes always; their data (and the raw bodies with
+// base64 in full) only when "Kèm ảnh khi chép / xuất" is ticked.
+function withImageData(run) {
+  const out = structuredClone(run);
+  const sent = [...new Set(out.results.flatMap((r) => r.raw?.imagesSent || []))];
+  if (!sent.length) return out;
+  const meta = (ph) => {
+    const i = state.images.find((x) => x.ph === ph);
+    return i ? { placeholder: ph, name: i.name, format: i.format, width: i.width, height: i.height, bytes: i.size } : { placeholder: ph, removed: true };
+  };
+  out.images = sent.map(meta);
+  out.imagesIncluded = withImages();
+  if (!withImages()) {
+    out.imagesNote = "Dữ liệu base64 của ảnh đã rút gọn trong raw. Xuất lại với “Kèm ảnh khi chép / xuất” để có đủ.";
+    return out;
+  }
+  const by = imagesByPh();
+  for (const r of out.results) {
+    const m = r.raw?.request?.markers;
+    if (!m) continue;
+    r.raw.request.body = expandBody(r.raw.request.body, m, by);
+    if (r.raw.response?.body) r.raw.response.body = expandBody(r.raw.response.body, m, by);
+  }
+  out.images = out.images.map((x) => (x.removed ? x : { ...x, data_base64: by[x.placeholder].data_base64 }));
+  return out;
+}
 function exportRun(run, kind) {
   const stamp = run.at.replace(/[:.]/g, "-");
   const tag = run.simulated ? "mo-phong" : "that";
-  if (kind === "json") return download(`jev-run-${run.kind || "run"}-${tag}-${stamp}.json`, JSON.stringify(run, null, 2), "application/json");
+  if (kind === "json") return download(`jev-run-${run.kind || "run"}-${tag}-${stamp}.json`, JSON.stringify(withImageData(run), null, 2), "application/json");
   const ids = run.setup.questions.map((q) => q.id);
-  const head = ["#", "simulated", "message", "expected", ...ids.flatMap((id) => [`${id}`, `${id}_confidence`]), "total_ms", "api_ms", "input_tokens", "usd", "error"];
+  const head = ["#", "simulated", "message", "image", "expected", ...ids.flatMap((id) => [`${id}`, `${id}_confidence`]), "total_ms", "api_ms", "input_tokens", "usd", "error"];
   const lines = run.results.map((r, i) => [
     i + 1,
     run.simulated ? "yes" : "no",
     r.message,
+    r.image ?? "",
     r.expected ?? "",
     ...ids.flatMap((id) => [r.answers?.[id]?.decision ?? "", r.answers?.[id]?.confidence ?? ""]),
     Math.round(r.ms),
@@ -955,12 +1092,195 @@ $("#csv").addEventListener("change", async (e) => {
     const exp = r.expect?.[g] ?? r.expected;
     return exp ? `${r.text}\t${exp}` : r.text;
   }).join("\n");
-  state.csvBatch = cols.length ? { file: f.name, items: rows, cols } : null;
-  $("#csvNote").textContent = cols.length
-    ? `Đã nạp ${rows.length} tin từ ${f.name} · chấm ${cols.length} câu hỏi theo cột: ${cols.join(", ")}. Ô trên chỉ hiện đáp án của “${g}”.`
-    : `Đã nạp ${rows.length} tin từ ${f.name}.`;
+  const withImg = rows.filter((r) => r.image);
+  const missing = [...new Set(withImg.map((r) => r.image).filter((n) => !state.images.some((i) => i.name === n)))];
+  state.csvBatch = cols.length || withImg.length ? { file: f.name, items: rows, cols, hasImages: withImg.length > 0 } : null;
+  $("#csvNote").textContent =
+    (cols.length ? `Đã nạp ${rows.length} tin từ ${f.name} · chấm ${cols.length} câu hỏi theo cột: ${cols.join(", ")}. Ô trên chỉ hiện đáp án của “${g}”.` : `Đã nạp ${rows.length} tin từ ${f.name}.`) +
+    (withImg.length ? ` ${withImg.length} dòng có ảnh riêng (cột image).` : "") +
+    (missing.length ? ` Chưa thêm ở mục Ảnh: ${missing.join(", ")} — các dòng đó sẽ báo lỗi, không gọi.` : "");
+  checkErrors();
   $("#csvNote").hidden = false;
   e.target.value = "";
+});
+
+// ---- images: add (picker, drag and drop, paste), list, use --------------------------------------
+$("#imgTokenNote").textContent = IMAGE_TOKEN_NOTE;
+let pasteSeq = 0;
+function toBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const b64Size = (n) => Math.ceil(n / 3) * 4;
+function freeName(name) {
+  if (!state.images.some((i) => i.name === name)) return name;
+  const [, base, ext] = /^(.*?)(\.[^.]*)?$/.exec(name);
+  for (let k = 2; ; k++) if (!state.images.some((i) => i.name === `${base}-${k}${ext || ""}`)) return `${base}-${k}${ext || ""}`;
+}
+async function addFiles(files) {
+  if (imagesBlocked()) return;
+  const errs = [];
+  let added = 0;
+  for (const f of files) {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const info = imageInfo(buf);
+    const ext = info.format === "jpeg" ? "jpg" : info.format || "png";
+    const name = freeName(f.name && !/^image\.(png|jpe?g)$/i.test(f.name) ? f.name : `anh-dan-${++pasteSeq}.${ext}`);
+    const why = imageProblem(info, buf.length);
+    if (why) {
+      errs.push(`${name}: ${why}`);
+      continue;
+    }
+    const total = state.images.reduce((s, i) => s + b64Size(i.size), 0) + b64Size(buf.length);
+    if (total > IMAGE_LIMITS.maxBodyBytes) {
+      errs.push(`${name}: thêm ảnh này thì các ảnh cộng lại (sau khi mã hoá base64) quá 32 MiB, cỡ tối đa của một yêu cầu.`);
+      continue;
+    }
+    state.images.push({
+      ph: newPlaceholder(),
+      name,
+      size: buf.length,
+      format: info.format,
+      width: info.width,
+      height: info.height,
+      b64: toBase64(buf),
+      url: URL.createObjectURL(new Blob([buf], { type: `image/${info.format}` })),
+      // The first image goes with the message straight away; the owner can untick it.
+      attach: !state.images.length,
+    });
+    added++;
+  }
+  $("#imgErr").textContent = errs.length ? `Không thêm được: ${errs.join(" · ")}` : "";
+  $("#imgErr").hidden = !errs.length;
+  if (added) renderImages();
+  checkErrors();
+}
+function renderImages() {
+  const list = state.images;
+  const free = state.setup.stateMode === "free";
+  $("#imgCount").textContent = list.length ? `(${list.length} · ${kb(list.reduce((s, i) => s + i.size, 0))})` : "";
+  $("#imgList").innerHTML = list
+    .map(
+      (im, i) => `<li class="img-card" data-img="${i}">
+      <img src="${im.url}" alt="${esc(im.name)}" />
+      <span class="img-name">${esc(im.name)}</span>
+      <span class="img-meta">${im.format.toUpperCase()} · ${im.width}×${im.height} px · ${kb(im.size)}</span>
+      <code class="img-ph" title="Mã ảnh (placeholder)">${im.ph}</code>
+      <div class="img-actions">
+        <label class="check small"><input type="checkbox" data-attach="${i}" ${im.attach ? "checked" : ""} /> <span>Kèm tin nhắn</span></label>
+        ${free ? `<button type="button" class="ghost small" data-insert="${i}">Chèn mã vào state</button>` : ""}
+        <button type="button" class="ghost small" data-copyph="${i}">Chép mã</button>
+        <button type="button" class="ghost small danger" data-rmimg="${i}" aria-label="Bỏ ảnh ${esc(im.name)}">Bỏ</button>
+        <span class="img-use small" data-use="${i}" role="status"></span>
+      </div></li>`,
+    )
+    .join("");
+  updateImageUse();
+}
+// Each image says whether the next call sends it, and why.
+function updateImageUse() {
+  const m = requestMedia();
+  const free = state.setup.stateMode === "free";
+  const text = JSON.stringify([free ? state.setup.stateText : "", state.setup.questions]);
+  document.querySelectorAll("[data-use]").forEach((el) => {
+    const im = state.images[+el.dataset.use];
+    if (!im) return;
+    const blocked = imagesBlocked();
+    const on = m.used.includes(im) && !blocked;
+    el.textContent = blocked && m.used.includes(im)
+      ? `Không gửi được qua ${pInfo().label}`
+      : !on
+      ? im.attach && free ? `Chưa gửi: state chưa có ${IMAGE_TOKEN}` : "Chưa dùng: không gửi"
+      : m.attached.includes(im.ph) ? "Gửi kèm tin nhắn" : text.includes(im.ph) ? "Gửi: mã có trong state hoặc câu hỏi" : "Gửi";
+    el.classList.toggle("on", on);
+    el.classList.toggle("muted", !on);
+    el.closest(".img-card").classList.toggle("unused", !on);
+  });
+}
+function showImageLock() {
+  const why = imagesBlocked();
+  $("#imgDrop").classList.toggle("is-locked", !!why);
+  $("#imgDrop").setAttribute("aria-disabled", String(!!why));
+  $("#imgPick").disabled = !!why;
+  $("#imgPickLabel").classList.toggle("is-locked", !!why);
+  $("#imgDisabled").textContent = why ? `Không thêm ảnh được: ${why}` : "";
+  $("#imgDisabled").hidden = !why;
+}
+$("#imgPick").addEventListener("change", (e) => {
+  addFiles([...e.target.files]);
+  e.target.value = "";
+});
+const drop = $("#imgDrop");
+drop.addEventListener("click", (e) => e.target === drop || e.target.tagName === "P" ? $("#imgPick").click() : null);
+drop.addEventListener("keydown", (e) => {
+  if (e.target === drop && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    $("#imgPick").click();
+  }
+});
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+drop.addEventListener("dragenter", (e) => hasFiles(e) && !imagesBlocked() && drop.classList.add("is-over"));
+drop.addEventListener("dragover", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = imagesBlocked() ? "none" : "copy";
+  if (!imagesBlocked()) drop.classList.add("is-over");
+});
+drop.addEventListener("dragleave", (e) => !drop.contains(e.relatedTarget) && drop.classList.remove("is-over"));
+drop.addEventListener("drop", (e) => {
+  e.preventDefault();
+  drop.classList.remove("is-over");
+  addFiles([...e.dataTransfer.files]);
+});
+// A file dropped anywhere else must not replace the page.
+for (const t of ["dragover", "drop"]) document.addEventListener(t, (e) => hasFiles(e) && !drop.contains(e.target) && e.preventDefault());
+// Pasting an image anywhere on the page adds it (text fields have no use for image data).
+document.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])].filter((f) => /^image\//.test(f.type));
+  if (!files.length) return;
+  e.preventDefault();
+  addFiles(files);
+});
+// Where the cursor was in the free state, for "Chèn mã vào state".
+let stateCaret = null;
+for (const t of ["keyup", "click", "select", "input", "blur"]) $("#stateText").addEventListener(t, (e) => (stateCaret = [e.target.selectionStart, e.target.selectionEnd]));
+$("#imgList").addEventListener("change", (e) => {
+  const i = e.target.dataset.attach;
+  if (i == null) return;
+  state.images[+i].attach = e.target.checked;
+  checkErrors();
+});
+$("#imgList").addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const d = b.dataset;
+  if (d.insert != null) {
+    const ta = $("#stateText");
+    const ph = state.images[+d.insert].ph;
+    const [a, z] = stateCaret || [ta.value.length, ta.value.length];
+    // Inside a JSON string: the bare code. Outside: as a string of its own.
+    const quotes = (ta.value.slice(0, a).match(/(?<!\\)"/g) || []).length;
+    const piece = quotes % 2 ? ph : `"${ph}"`;
+    ta.value = ta.value.slice(0, a) + piece + ta.value.slice(z);
+    ta.focus();
+    ta.setSelectionRange(a + piece.length, a + piece.length);
+    stateCaret = [a + piece.length, a + piece.length];
+    checkErrors();
+  } else if (d.copyph != null) {
+    const ok = await copyText(state.images[+d.copyph].ph, b);
+    const out = b.parentElement.querySelector("[data-use]");
+    out.textContent = ok ? "Đã chép mã." : "Trình duyệt không cho chép.";
+    setTimeout(updateImageUse, 2500);
+  } else if (d.rmimg != null) {
+    const im = state.images[+d.rmimg];
+    const inText = JSON.stringify([state.setup.stateText, state.setup.questions]).includes(im.ph);
+    if (inText && !confirm(`Mã của “${im.name}” đang nằm trong state hoặc câu hỏi. Bỏ ảnh thì chỗ đó chỉ còn là chữ. Vẫn bỏ?`)) return;
+    state.images.splice(+d.rmimg, 1);
+    renderImages();
+    checkErrors();
+    ($("#imgList [data-rmimg]") || $("#imgPickLabel")).focus?.();
+  }
 });
 
 // ---- tabs, presets, connection ----------------------------------------------------------------
@@ -1008,6 +1328,7 @@ $("#deletePreset").addEventListener("click", async () => {
   }
 });
 $("#provider").addEventListener("change", () => (fillModels(), showKey()));
+$("#model").addEventListener("change", checkErrors);
 $("#openKeys").addEventListener("click", openKeys);
 $("#simEnterKey").addEventListener("click", openKeys);
 $("#keyRows").addEventListener("submit", (e) => (e.preventDefault(), changeKey(e.target, false)));

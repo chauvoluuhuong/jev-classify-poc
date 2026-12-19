@@ -25,7 +25,7 @@
       // Runs on its own, before the app and without any other file, so it still works when this page
       // is served by an older server that lacks the app's newer files or routes.
       (async () => {
-        const NEEDS_API = 4;
+        const NEEDS_API = 5;
         const page = document.querySelector('meta[name="jev-build"]').content;
         let st = null;
         try {
@@ -78,7 +78,7 @@
         <div id="simpleState">
           <label for="context" class="field-label">Context <span class="muted">(bối cảnh đọc kèm mỗi tin: cửa hàng, dịch vụ, đội ngũ và vai trò)</span></label>
           <textarea id="context" rows="9" spellcheck="false"></textarea>
-          <p class="muted small">Gửi đi thành <code>{"context": "…", "message": "&lt;tin nhắn&gt;"}</code>.</p>
+          <p class="muted small">Gửi đi thành <code>{"context": "…", "message": "&lt;tin nhắn&gt;"}</code>; ảnh đánh dấu “kèm tin nhắn” thêm thành <code>"images": ["&lt;mã ảnh&gt;"]</code>.</p>
         </div>
 
         <div id="freeState" hidden>
@@ -86,6 +86,7 @@
           <p class="muted small">
             API nhận state là một chuỗi, một object với khoá bất kỳ, hoặc một mảng. Viết <code>{{message}}</code> ở chỗ tin nhắn cần phân loại:
             mỗi lần gọi (cả khi chạy lô hay chạy lại) nó được thay bằng đúng tin đó, ở mọi chuỗi trong JSON, kể cả tên khoá.
+            Ảnh: bấm “Chèn mã vào state” ở ảnh đó (mã đặt đúng chỗ con trỏ), hoặc viết <code>{{image}}</code> để dùng ảnh đánh dấu “kèm tin nhắn” (khi chạy lô: ảnh của từng dòng CSV).
           </p>
           <textarea id="stateText" class="mono" rows="10" spellcheck="false" aria-describedby="stateErr stateWarn"></textarea>
           <p id="stateErr" class="error small" role="alert" hidden></p>
@@ -93,14 +94,36 @@
           <div class="row wrap"><button id="stateFromSimple" class="ghost small" type="button">Lấy lại từ dạng đơn giản</button></div>
         </div>
 
+        <section class="images" aria-labelledby="imgTitle">
+          <div class="row between wrap">
+            <h3 id="imgTitle">Ảnh <span id="imgCount" class="muted small"></span></h3>
+            <label class="check small"><input type="checkbox" id="withImages" /> <span>Kèm ảnh khi chép / xuất <span class="muted">(base64 đầy đủ; mặc định không)</span></span></label>
+          </div>
+          <div id="imgDrop" class="drop" tabindex="0" aria-describedby="imgHelp">
+            <p>Kéo ảnh PNG hoặc JPEG vào đây, dán (⌘V / Ctrl+V) ở bất cứ đâu trên trang, hoặc</p>
+            <label class="ghost file" id="imgPickLabel">Chọn ảnh… <input id="imgPick" type="file" accept="image/png,image/jpeg" multiple class="sr-only" /></label>
+          </div>
+          <p id="imgDisabled" class="warn-msg small" hidden></p>
+          <p id="imgErr" class="error small" role="alert" hidden></p>
+          <ul id="imgList" class="img-list"></ul>
+          <p id="imgHelp" class="muted small">
+            Ảnh chỉ ở trên máy này: trình duyệt → máy chủ cục bộ → TypeSafe, không ghi xuống đĩa, không vào preset; tải lại trang là mất.
+            Mỗi ảnh có một mã (UUID, như TypeSafe khuyên); API thay mã bằng ảnh ở bất cứ đâu nó nằm trong state, câu hỏi (instructions) hay tiêu chí.
+            Yêu cầu nào có ảnh hoặc có câu hỏi box thì trang tự gửi header <code>TypeSafe-Danger-Zone-Images: true</code>.
+            Giới hạn của API: PNG hoặc JPEG tĩnh, mỗi ảnh tối đa 16 MiB, mỗi chiều 280–1568 px (API không tự thu nhỏ), cả yêu cầu tối đa 32 MiB.
+            <span id="imgTokenNote"></span> TypeSafe ghi tính năng ảnh và box chưa sẵn sàng cho môi trường thật, có thể đổi giữa các bản.
+          </p>
+        </section>
+
         <div class="row between wrap">
           <h3>Câu hỏi <span id="qCount" class="muted small"></span></h3>
           <button id="addQuestion" class="ghost" type="button">+ Thêm câu hỏi</button>
         </div>
         <p class="muted small">
           Mọi câu hỏi đi trong cùng một lần gọi; mỗi câu có tên riêng (khoá trong <code>questions</code>) và kiểu riêng. Thêm câu hỏi không thêm lần gọi, chỉ thêm token.
-          Kiểu <code>box</code> (khoanh vùng trong ảnh) cần gửi ảnh kèm header riêng nên trang này không có.
+          Kiểu “Khung trong ảnh” (<code>box</code>) cần một ảnh trong yêu cầu và Jev 1.14 trở lên.
         </p>
+        <p id="boxWhy" class="muted small" hidden></p>
         <div id="questions"></div>
         <p id="setupErrors" class="error small" role="alert"></p>
       </section>
@@ -139,11 +162,12 @@
           <textarea id="batchMsgs" rows="8" spellcheck="false" placeholder="app bi loi k dang nhap dc => giao dev"></textarea>
           <div class="row wrap">
             <button id="loadSamples" class="ghost">Nạp mẫu của preset</button>
-            <label class="ghost file">Tải CSV… <input id="csv" type="file" accept=".csv,text/csv" hidden /></label>
+            <label class="ghost file">Tải CSV… <input id="csv" type="file" accept=".csv,text/csv" class="sr-only" /></label>
             <label>Chấm theo câu hỏi <select id="gradeBy"></select></label>
             <label>Gọi song song <select id="parallel"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
           </div>
           <p class="muted small">Chấm nhiều câu hỏi một lúc: tải CSV có cột <code>message</code> và các cột đặt đúng tên câu hỏi (vd <code>route</code>, <code>spam</code>); mỗi cột là đáp án mong đợi của câu hỏi đó.</p>
+          <p class="muted small">Ảnh cho từng tin: thêm cột <code>image</code> ghi tên tệp của một ảnh đã thêm ở mục Ảnh (vd <code>bien-lai-1.png</code>); ảnh đó thay cho ảnh “kèm tin nhắn” ở dòng ấy. Dòng gõ tay dùng chung ảnh “kèm tin nhắn”. Chưa hỗ trợ: đường dẫn hay địa chỉ web của ảnh, nhiều ảnh trên một dòng, chấm đáp án cho câu hỏi box.</p>
           <p id="csvNote" class="ok-msg small" role="status" hidden></p>
           <div class="row">
             <button id="runBatch" class="primary">Chạy cả lô</button>
